@@ -13,7 +13,7 @@
     # with the weekly lock refresh. The rev is spelled out because Renovate
     # only offers digest updates for inputs whose URL names one; renovate.json
     # bumps it daily.
-    nixpkgs-claude-code.url = "git+https://github.com/NixOS/nixpkgs?shallow=1&ref=nixos-unstable&rev=e713fda5ec9fad59317d86214b1ee646a11896ea";
+    nixpkgs-claude-code.url = "git+https://github.com/NixOS/nixpkgs?shallow=1&ref=nixos-unstable&rev=c555305170f8bdcc9d420912c04cdf3d6d61d08c";
 
     # Home manager
     home-manager.url = "github:nix-community/home-manager/release-26.05";
