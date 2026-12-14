@@ -27,6 +27,7 @@
     ./configuration.nix
     # aegis is the only host with an optical drive
     ../modules/nixos/audiobook-ripper.nix
+    ../modules/nixos/esphome-builder.nix
     ../modules/nixos/renovate.nix
     ../modules/nixos/schedule-bot.nix
     ../modules/nixos/vulnscan.nix
@@ -231,6 +232,14 @@
     # Keep the multi-gigabyte intermediate WAVs off the root filesystem
     workDir = "/mnt/aegis-storage/ripbook-work";
     contact = "ryandlewis.rl@gmail.com";
+  };
+
+  # Builds ESPHome firmware for the Tessera add-on in Home Assistant, which is
+  # too slow to build its own. Pairing steps in modules/nixos/esphome-builder.nix.
+  services.esphomeBuilder = {
+    enable = true;
+    # Multi-gigabyte toolchains, re-downloadable, so off the root filesystem
+    cacheDir = "/mnt/aegis-storage/esphome-builder-cache";
   };
 
   # sops-nix secrets configuration

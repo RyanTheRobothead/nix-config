@@ -32,5 +32,15 @@
       "schedule": ["at any time"],
       "automerge": true
     }
+  ],
+  "customManagers": [
+    {
+      "description": "Container images pinned in Nix modules, marked by a `# renovate: datasource=docker depName=<image>` comment above the line",
+      "customType": "regex",
+      "managerFilePatterns": ["/\\.nix$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+\\S+ = \"[^\":]+:(?<currentValue>[^\"]+)\";"
+      ]
+    }
   ]
 }
