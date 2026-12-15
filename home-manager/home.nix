@@ -28,7 +28,30 @@ in
     # You can also split up your configuration and import pieces of it here:
     # The shell, editors and dotfiles; servers get only this
     ./core.nix
+    # Projects in ~/projects, code in worktrees of ~/repos (see the module)
+    ../modules/home-manager/proj.nix
   ];
+
+  programs.proj = {
+    enable = true;
+    # New worktrees get the main checkout's untracked local files, and its
+    # .envrc allowed if it is the same file the main checkout already has.
+    defaultSetup = ''
+      if [ -n "$PROJ_MAIN_CHECKOUT" ]; then
+        for f in .env .env.local CLAUDE.local.md .claude/settings.local.json; do
+          if [ -e "$PROJ_MAIN_CHECKOUT/$f" ] && [ ! -e "$f" ]; then
+            mkdir -p "$(dirname "$f")"
+            cp -a "$PROJ_MAIN_CHECKOUT/$f" "$f"
+            # Keep the copy from counting as uncommitted work.
+            git check-ignore -q "$f" || echo "/$f" >>"$(git rev-parse --git-common-dir)/info/exclude"
+          fi
+        done
+        if [ -f .envrc ] && cmp -s .envrc "$PROJ_MAIN_CHECKOUT/.envrc"; then
+          ${pkgs.direnv}/bin/direnv allow . || true
+        fi
+      fi
+    '';
+  };
 
   nixpkgs = {
     # You can add overlays here

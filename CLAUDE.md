@@ -121,6 +121,28 @@ pre-commit run
 
 The hooks will automatically run before each commit. Use `just fmt` or `nix fmt` to manually format Nix files.
 
+## Projects and worktrees (proj)
+
+`proj` (`pkgs/proj/proj.py`, a stdlib + ruamel.yaml Python script) manages projects in
+`~/projects`, each a directory with a README.md (YAML frontmatter + brief), a generated VS Code
+workspace, `scratch/`, and real git worktrees of `~/repos/*` under `<project>/repos/`.
+`~/projects` is its own private git repo; proj commits its own changes there and a gitleaks
+pre-commit hook guards it. Options are in `modules/home-manager/proj.nix` (enabled in
+`home-manager/home.nix`), which also writes the agent conventions into `~/.claude/CLAUDE.md`
+and `~/.config/opencode/AGENTS.md`.
+
+```bash
+proj new <slug> -d "brief" -r <repo>   # project + worktree on branch <slug>
+proj add-repo <repo> [-b branch]        # inside a project
+proj ls | status | check                # overview, per-project state, unsafe/orphan worktrees
+proj sync [slug]                        # recreate/adopt worktrees, regenerate workspace
+proj archive <slug> | unarchive | mv    # refuse on dirty or unpushed work without --force
+pcd <slug> [repo]                       # zsh: cd into a project or worktree
+```
+
+`nix build .#projTool` runs `pkgs/proj/test.sh` against throwaway repos; add a case there when
+changing behaviour.
+
 ## Audiobook Ripping (aegis)
 
 `ripbook` rips multi-disc audiobook CDs into a single chaptered `.m4b` placed
