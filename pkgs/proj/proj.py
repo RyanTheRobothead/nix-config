@@ -526,11 +526,13 @@ class Workspace:
         return base
 
     def run_setup(self, project: Project, repo: Path, wt: Path) -> None:
+        # The default hook runs for every repo, then the repo's own hook, if any.
         name = self.repo_ref(repo).rsplit("/", 1)[-1]
-        for hook in (self.cfg.setup_dir / name, self.cfg.setup_dir / "default"):
-            if hook.is_file() and os.access(hook, os.X_OK):
-                break
-        else:
+        hooks = [
+            h for h in (self.cfg.setup_dir / "default", self.cfg.setup_dir / name)
+            if h.is_file() and os.access(h, os.X_OK)
+        ]
+        if not hooks:
             return
         main = ""
         for line in git("worktree", "list", "--porcelain", cwd=repo).splitlines():
@@ -547,9 +549,11 @@ class Workspace:
             PROJ_WORKTREE=str(wt),
             PROJ_MAIN_CHECKOUT=main,
         )
-        info(f"Running setup hook {hook}")
-        if subprocess.run([str(hook)], cwd=wt, env=env).returncode != 0:
-            warn(f"setup hook {hook} failed; the worktree is in place regardless")
+        for hook in hooks:
+            info(f"Running setup hook {hook}")
+            if subprocess.run([str(hook)], cwd=wt, env=env).returncode != 0:
+                warn(f"setup hook {hook} failed; the worktree is in place regardless")
+                break
 
     def remove_worktree(self, project: Project, name: str, force: bool) -> None:
         wt = project.worktree_path(name)

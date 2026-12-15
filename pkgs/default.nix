@@ -3,4 +3,5 @@
 pkgs: {
   argoProxy = pkgs.callPackage ./argo-proxy { };
   projTool = pkgs.callPackage ./proj { };
+  foundry-dev = pkgs.callPackage ./foundry-dev { };
 }

@@ -30,7 +30,17 @@ in
     ./core.nix
     # Projects in ~/projects, code in worktrees of ~/repos (see the module)
     ../modules/home-manager/proj.nix
+    ../modules/home-manager/foundry-dev.nix
   ];
+
+  # Dev Foundry instances for module/system work; production only reads.
+  programs.foundryDev = {
+    enable = true;
+    prodContainer = "neofoundryvtt";
+    image = "felddy/foundryvtt:14";
+    envFile = "${config.home.homeDirectory}/repos/dockerfiles/aegis/neofoundryvtt.env";
+    prodData = "${config.home.homeDirectory}/aegis-data/neofoundryvtt/data";
+  };
 
   programs.proj = {
     enable = true;
@@ -51,6 +61,12 @@ in
         fi
       fi
     '';
+    # Foundry packages: built CSS and compendium packs are gitignored, and a dev
+    # instance loads them from the worktree.
+    setupHooks = {
+      characters-without-number = "PATH=${pkgs.nodejs}/bin:$PATH; npm ci && npm run build && npm run pack";
+      swnr = "PATH=${pkgs.nodejs}/bin:$PATH; npm ci && npm run build && npm run pack-compendium";
+    };
   };
 
   nixpkgs = {
