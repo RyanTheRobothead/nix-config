@@ -289,6 +289,101 @@ ok "PROJ_ZELLIJ=0 turns it off"
 proj --no-commit ls --json | python3 -c 'import json,sys; json.load(sys.stdin)' || fail "ls --json"
 ok "every operation is committed"
 
+# done: deletes a remote branch, so only a merged branch that proj made.
+feature() { # a project whose app worktree has one commit, pushed
+  proj new "$1" -r app --no-fetch >/dev/null 2>&1
+  local w=$PROJ_HOME/$1/repos/app
+  echo "$1" >"$w/$1" && git -C "$w" add "$1" && git -C "$w" commit -qm "$1"
+  git -C "$w" push -q -u origin "$1" 2>/dev/null
+}
+merge_into() { # merge origin/<branch> into origin/<target> with a merge commit, as a PR would
+  git -C "$T/seed" fetch -q origin
+  git -C "$T/seed" checkout -q -B "$2" "origin/$2"
+  git -C "$T/seed" merge -q --no-ff "origin/$1" -m "Merge $1"
+  git -C "$T/seed" push -q origin "$2"
+}
+on_remote() { git -C "$T/remote/app.git" rev-parse -q --verify "refs/heads/$1" >/dev/null; }
+
+feature tau
+TW=$PROJ_HOME/tau/repos/app
+expect_fail proj done app -p tau
+[ -d "$TW" ] && on_remote tau || fail "done acted on an unmerged branch"
+merge_into tau develop
+echo dirt >>"$TW/tau"
+expect_fail proj done app -p tau
+git -C "$TW" checkout -q -- tau
+says "deleted tau on origin" proj done app -p tau || fail "done on a merged branch"
+[ ! -e "$TW" ] || fail "done kept the worktree"
+! on_remote tau || fail "done kept the remote branch"
+git -C "$REPOS_HOME/app" rev-parse -q --verify refs/heads/tau >/dev/null || fail "done deleted the local branch"
+! grep -q 'name: app' "$PROJ_HOME/tau/README.md" || fail "done left the frontmatter entry"
+git -C "$PROJ_HOME" log -1 --format=%s | grep -q 'proj: tau: done app' || fail "done not committed"
+ok "done deletes a merged branch's remote branch and removes its worktree"
+
+# Commits pushed to the remote branch after the merge are not deleted with it.
+feature upsilon
+merge_into upsilon develop
+git -C "$T/seed" checkout -q -B upsilon origin/upsilon && echo late >"$T/seed/late"
+git -C "$T/seed" add late && git -C "$T/seed" commit -qm late && git -C "$T/seed" push -q origin upsilon
+expect_fail proj done app -p upsilon
+on_remote upsilon && [ -d "$PROJ_HOME/upsilon/repos/app" ] || fail "done deleted unmerged commits on the remote"
+# A branch proj didn't create (here, an existing long-lived one) is never deleted.
+git -C "$T/seed" push -q origin "origin/develop~1:refs/heads/release"
+proj add-repo app -p upsilon -n rel -b release >/dev/null 2>&1
+says "didn't create release" proj done rel -p upsilon || fail "done on a branch proj didn't create"
+on_remote release || fail "done deleted a branch proj didn't create"
+# A branch with no commits of its own is an ancestor of the default branch, not merged.
+proj new phi -r app --no-fetch >/dev/null 2>&1
+git -C "$PROJ_HOME/phi/repos/app" push -q -u origin phi 2>/dev/null
+expect_fail proj done app -p phi
+on_remote phi || fail "done deleted a branch with no commits of its own"
+ok "done refuses remote commits past the merge, branches proj didn't make, and empty branches"
+
+# The default branch is the remote's, not a stale local origin/HEAD.
+feature chi
+git -C "$T/seed" push -q origin origin/develop:refs/heads/side
+merge_into chi side
+git -C "$REPOS_HOME/app" fetch -q origin
+git -C "$REPOS_HOME/app" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/side
+says "has not been merged into origin/develop" proj done app -p chi || fail "done trusted a stale origin/HEAD"
+on_remote chi || fail "done deleted a branch merged only into a non-default branch"
+git -C "$REPOS_HOME/app" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/develop
+# A failed delete exits non-zero and keeps the worktree, so done can be rerun.
+feature psi
+merge_into psi develop
+printf '#!/bin/sh\necho "no deletes" >&2\nexit 1\n' >"$T/remote/app.git/hooks/pre-receive"
+chmod +x "$T/remote/app.git/hooks/pre-receive"
+expect_fail proj done app -p psi
+[ -d "$PROJ_HOME/psi/repos/app" ] || fail "done removed the worktree after a failed delete"
+rm "$T/remote/app.git/hooks/pre-receive"
+proj done app -p psi >/dev/null 2>&1 || fail "done rerun"
+! on_remote psi || fail "rerun kept the remote branch"
+# A remote branch already deleted (as GitHub can do on merge) is fine.
+feature omega
+merge_into omega develop
+git -C "$T/seed" push -q origin --delete omega
+proj done app -p omega >/dev/null 2>&1 || fail "done after the remote branch was deleted"
+[ ! -e "$PROJ_HOME/omega/repos/app" ] || fail "done kept the worktree of a deleted remote branch"
+ok "done uses the remote's default branch, can be rerun after a failed delete, and skips a deleted one"
+
+# Only what this worktree pushed: not a remote tip that differs, unpushed commits or another branch.
+feature kappa
+KW=$PROJ_HOME/kappa/repos/app
+merge_into kappa develop
+git -C "$KW" reset -q --hard HEAD~1
+says "pull or reconcile first" proj done app -p kappa || fail "done with the remote branch ahead of the worktree"
+on_remote kappa || fail "done deleted a remote tip the worktree doesn't have"
+git -C "$KW" reset -q --hard origin/kappa
+echo more >"$KW/more" && git -C "$KW" add more && git -C "$KW" commit -qm more
+expect_fail proj done app -p kappa
+git -C "$KW" reset -q --hard origin/kappa
+git -C "$KW" checkout -q -b other
+says "not its recorded branch" proj done app -p kappa || fail "done on another branch"
+git -C "$KW" checkout -q kappa
+echo secret >"$KW/.env" && echo .env >>"$(git -C "$KW" rev-parse --git-path info/exclude)"
+says ", .env" proj done app -p kappa || fail "done did not list the ignored files it removed"
+ok "done refuses a remote tip the worktree lacks, unpushed commits and another branch; lists ignored files"
+
 # Pushing the projects repo after each commit, in the background.
 git init -q --bare "$T/remote/projects.git"
 git -C "$PROJ_HOME" remote add origin "$T/remote/projects.git"
