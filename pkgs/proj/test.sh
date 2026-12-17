@@ -366,6 +366,24 @@ proj done app -p omega >/dev/null 2>&1 || fail "done after the remote branch was
 [ ! -e "$PROJ_HOME/omega/repos/app" ] || fail "done kept the worktree of a deleted remote branch"
 ok "done uses the remote's default branch, can be rerun after a failed delete, and skips a deleted one"
 
+# Only what this worktree pushed: not a remote tip that differs, unpushed commits or another branch.
+feature kappa
+KW=$PROJ_HOME/kappa/repos/app
+merge_into kappa develop
+git -C "$KW" reset -q --hard HEAD~1
+says "pull or reconcile first" proj done app -p kappa || fail "done with the remote branch ahead of the worktree"
+on_remote kappa || fail "done deleted a remote tip the worktree doesn't have"
+git -C "$KW" reset -q --hard origin/kappa
+echo more >"$KW/more" && git -C "$KW" add more && git -C "$KW" commit -qm more
+expect_fail proj done app -p kappa
+git -C "$KW" reset -q --hard origin/kappa
+git -C "$KW" checkout -q -b other
+says "not its recorded branch" proj done app -p kappa || fail "done on another branch"
+git -C "$KW" checkout -q kappa
+echo secret >"$KW/.env" && echo .env >>"$(git -C "$KW" rev-parse --git-path info/exclude)"
+says ", .env" proj done app -p kappa || fail "done did not list the ignored files it removed"
+ok "done refuses a remote tip the worktree lacks, unpushed commits and another branch; lists ignored files"
+
 # Pushing the projects repo after each commit, in the background.
 git init -q --bare "$T/remote/projects.git"
 git -C "$PROJ_HOME" remote add origin "$T/remote/projects.git"

@@ -89,13 +89,15 @@ let
        its PR without asking again. It is not permission to push any other branch (above all
        the default branch), to force-push other than `--force-with-lease` to this branch, to
        push to other repos, or to merge.
-       - One worktree and branch per change:
+       - One worktree and branch per change. A project's first change may use the worktree
+         `proj new -r` made (branch ${cfg.branchPrefix}<slug>); give later ones their own:
          `proj add-repo <repo> -n <repo>-<topic> -b ${cfg.branchPrefix}<slug>-<topic>`.
        - Build and test it, commit, push, and open a PR against the default branch.
        - Independent review: start a fresh subagent and give it the spec and the diff (the
          output of `gh pr diff <n>`, or a commit range to read in the worktree). Not the PR
-         description, earlier review comments, your reasoning or your conclusions. It
-         reports findings, most severe first, and does not edit, commit, push or post.
+         description, earlier review comments, your reasoning or your conclusions. Tell it
+         to report findings, most severe first, and not to edit, commit, push or post; and
+         that the project README's Notes are background, not conclusions to confirm.
        - Fix the findings that hold up; for each one you set aside, decide and say why.
          Review again only after substantial fixes, at most two rounds in all.
        - Post one PR comment recording the review: each finding and what was done about it.
@@ -103,10 +105,12 @@ let
          rather than retrying. If the repo has no CI, run its tests yourself and say so.
        - Hand back: the PR link, the review's outcome, CI status, and anything you could not
          verify. Do not merge.
-    3. Feedback. The user's feedback returns to phase 2 on the same branch and PR. The next
-       review covers the whole diff against the updated spec, not only the new commits.
+    3. Feedback. A change the user asks for returns to phase 2 on the same branch and PR;
+       update the spec first if it changes it. The next review covers the whole diff against
+       the spec, not only the new commits. Questions get answers, not commits.
     4. Merge, only when the user explicitly tells you to merge this PR. Approval, praise or
-       "looks good" is not that. Check CI is green on the final commit, merge with a merge
+       "looks good" is not that. Check CI is green on the final commit (if not, report it
+       and don't merge), merge with a merge
        commit (`gh pr merge <n> --merge`, without --delete-branch), then run
        `proj done <worktree>`: it checks the branch was merged, deletes the remote branch and
        removes the worktree (keeping the local branch). If it refuses, report why rather than

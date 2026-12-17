@@ -952,13 +952,22 @@ def cmd_done(ws: Workspace, args) -> None:
     local = git("rev-parse", "HEAD", cwd=wt)
     remote_ref = f"refs/remotes/{remote}/{branch}"
     remote_tip = git("rev-parse", remote_ref, cwd=wt) if has_ref(wt, remote_ref) else None
-    tip = remote_tip or local
+    if remote_tip and remote_tip != local:
+        # Not what this worktree pushed: someone else's commits, or another branch
+        # of the same name that proj never made.
+        raise ProjError(
+            f"{p.slug}/{name}: {remote}/{branch} is at {remote_tip[:7]} but the worktree is at "
+            f"{local[:7]}; pull or reconcile first, or use rm-repo"
+        )
+    tip = local
     if not git_ok("merge-base", "--is-ancestor", local, base, cwd=wt) or not _merged_by_merge_commit(wt, tip, base):
         raise ProjError(
             f"{p.slug}/{name}: {branch} (at {tip[:7]}) has not been merged into {base} with a merge "
             f"commit; merge its PR first, or use rm-repo"
         )
     repo = repo_root_of(wt)
+    ignored = [l[3:] for l in git("status", "--porcelain", "--ignored=matching", cwd=wt).splitlines()
+               if l.startswith("!! ")]
     if remote_tip and not args.keep_remote:
         # The lease makes the push fail if anything landed on the branch since the fetch.
         r = subprocess.run(
@@ -971,6 +980,8 @@ def cmd_done(ws: Workspace, args) -> None:
                             f"rerun proj done once that's fixed:\n{(r.stderr or r.stdout).strip()}")
         info(f"{p.slug}: deleted {branch} on {remote}")
     _remove_repo(ws, p, name, False, "done")
+    if ignored:
+        info(f"{p.slug}: removed with it, being gitignored: {', '.join(ignored)}")
 
 
 def _sync(ws: Workspace, p: Project, fetch: bool) -> list[Path]:
