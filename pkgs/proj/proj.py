@@ -890,20 +890,60 @@ def cmd_add_repo(ws: Workspace, args) -> None:
     print(wt)
 
 
-def cmd_rm_repo(ws: Workspace, args) -> None:
-    p = ws.find(args.project)
-    entry = p.entry(args.name)
-    if entry is None and not p.worktree_path(args.name).exists():
-        raise ProjError(f"{p.slug} has no repo named {args.name}")
-    ws.remove_worktree(p, args.name, args.force)
+def _remove_repo(ws: Workspace, p: Project, name: str, force: bool, verb: str) -> None:
+    entry = p.entry(name)
+    if entry is None and not p.worktree_path(name).exists():
+        raise ProjError(f"{p.slug} has no repo named {name}")
+    ws.remove_worktree(p, name, force)
     if entry is not None:
         p.repos.remove(entry)
     p.save()
     changed = p.write_generated()
-    ws.commit([p.readme, *changed], f"proj: {p.slug}: remove {args.name}")
-    info(f"{p.slug}: removed worktree {args.name} (its branch is kept)")
+    ws.commit([p.readme, *changed], f"proj: {p.slug}: {verb} {name}")
+    info(f"{p.slug}: removed worktree {name} (its branch is kept)")
     if ws.zellij.mine(p.session, p.path) == "live":
-        info(f"{p.slug}: zellij session {p.session} may still have a tab in {args.name}; close it yourself")
+        info(f"{p.slug}: zellij session {p.session} may still have a tab in {name}; close it yourself")
+
+
+def cmd_rm_repo(ws: Workspace, args) -> None:
+    _remove_repo(ws, ws.find(args.project), args.name, args.force, "remove")
+
+
+def cmd_done(ws: Workspace, args) -> None:
+    """Finish a merged change: remove its worktree and delete its remote branch."""
+    p = ws.find(args.project)
+    name = args.name
+    wt = p.worktree_path(name)
+    if p.entry(name) is None or not is_worktree(wt):
+        raise ProjError(f"{p.slug} has no worktree named {name}")
+    branch = git("branch", "--show-current", cwd=wt)
+    remote = remote_name(wt)
+    if not branch or not remote:
+        raise ProjError(f"{p.slug}/{name}: needs a branch and a remote (use rm-repo)")
+    if not args.no_fetch:
+        git("fetch", "--quiet", "--prune", remote, cwd=wt)
+    base = default_base(wt)
+    if not base.startswith(f"{remote}/"):
+        raise ProjError(f"{p.slug}/{name}: no default branch found on {remote}")
+    if base == f"{remote}/{branch}":
+        raise ProjError(f"{p.slug}/{name} is on the default branch {base}; use rm-repo")
+    if not git_ok("merge-base", "--is-ancestor", "HEAD", base, cwd=wt):
+        raise ProjError(f"{p.slug}/{name}: {branch} is not merged into {base}; merge its PR first")
+    state = worktree_state(wt)
+    if state.unsafe:
+        raise ProjError(f"{p.slug}/{name}: {state.describe()}; deal with it, or use rm-repo")
+    repo = repo_root_of(wt)
+    remote_branch = has_ref(repo, f"refs/remotes/{remote}/{branch}")
+    _remove_repo(ws, p, name, False, "done")
+    if remote_branch and not args.keep_remote:
+        r = subprocess.run(
+            ["git", "push", "--quiet", remote, "--delete", branch],
+            cwd=repo, capture_output=True, text=True,
+        )
+        if r.returncode == 0:
+            info(f"{p.slug}: deleted {branch} on {remote}")
+        else:
+            warn(f"could not delete {branch} on {remote}: {(r.stderr or r.stdout).strip()}")
 
 
 def _sync(ws: Workspace, p: Project, fetch: bool) -> list[Path]:
@@ -1305,6 +1345,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("name")
     sp.add_argument("-p", "--project")
     sp.add_argument("-f", "--force", action="store_true", help="also when dirty or unpushed")
+
+    sp = add(
+        "done", cmd_done,
+        "finish a merged change: check its branch is merged into the remote's default branch, "
+        "remove its worktree (the local branch is kept) and delete the remote branch",
+    )
+    sp.add_argument("name", help="the worktree's name under repos/")
+    sp.add_argument("-p", "--project")
+    sp.add_argument("--keep-remote", action="store_true", help="don't delete the remote branch")
+    sp.add_argument("--no-fetch", action="store_true")
 
     sp = add("sync", cmd_sync, "make worktrees and generated files match the frontmatter")
     sp.add_argument("project", nargs="?", help="default: every project")

@@ -75,6 +75,37 @@ let
       Never run `proj session`, or attach to, switch to, send actions to, kill or delete
       any zellij session. (`proj add-repo` opening a tab in a running one is expected.)
   ''
+  + lib.optionalString cfg.agentInstructions.workflow ''
+
+    # Workflow: from idea to merged PR
+
+    A change moves through four phases. Know which one you are in.
+
+    1. Define. Explore and agree on the change with the user. End by writing a short spec
+       under the project README's Notes heading: goal, approach, what is out of scope, and
+       how we will know it is done. Then wait for the user to say to implement it.
+    2. Implement, all the way to a clean PR. The user's go-ahead to implement is permission
+       to commit, push and open a PR for this change without asking again.
+       - One worktree and branch per change:
+         `proj add-repo <repo> -n <repo>-<topic> -b ${cfg.branchPrefix}<slug>-<topic>`.
+       - Build and test it, commit, push, and open a PR against the default branch.
+       - Independent review: start a fresh subagent and give it only the spec and the PR
+         (its number, or the diff), not your reasoning or conclusions. It reports findings,
+         most severe first, and does not edit, commit, push or post anything.
+       - Fix the findings that hold up; for each one you set aside, decide and say why.
+         Review again only after substantial fixes, at most two rounds in all.
+       - Post one PR comment recording the review: each finding and what was done about it.
+       - Wait for CI and fix failures. If a failure is not caused by the change, report it
+         rather than retrying.
+       - Hand back: the PR link, the review's outcome, CI status, and anything you could not
+         verify. Do not merge.
+    3. Feedback. The user's feedback returns to phase 2 on the same branch and PR. The next
+       review covers the whole diff against the updated spec, not only the new commits.
+    4. Merge, only when the user says so. Check CI is green on the final commit, merge with
+       a merge commit (`gh pr merge <n> --merge`, without --delete-branch), then run
+       `proj done <worktree>`: it checks the branch is merged, removes the worktree (keeping
+       the local branch) and deletes the remote branch. Add a line to the Notes.
+  ''
   + lib.optionalString (
     cfg.agentInstructions.extraText != ""
   ) "\n${cfg.agentInstructions.extraText}\n";
@@ -210,6 +241,14 @@ in
           ".config/opencode/AGENTS.md"
         ];
         description = "Instruction files, relative to the home directory. Home Manager owns them.";
+      };
+      workflow = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Include the define / implement-to-reviewed-PR / feedback / merge workflow, which
+          lets agents commit, push and open PRs once the user says to implement a change.
+        '';
       };
       extraText = mkOption {
         type = types.lines;

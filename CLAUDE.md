@@ -137,9 +137,15 @@ proj add-repo <repo> [-b branch]        # inside a project
 proj ls | status | check                # overview, per-project state, unsafe/orphan worktrees
 proj sync [slug]                        # recreate/adopt worktrees, regenerate workspace
 proj archive <slug> | unarchive | mv    # refuse on dirty or unpushed work without --force
+proj done <worktree>                    # after merge: remove worktree, delete remote branch
 pcd <slug> [repo]                       # zsh: cd into a project or worktree
 pz [slug]                               # zsh: proj session, the project's zellij session
 ```
+
+The agent instructions also carry the change workflow
+(`programs.proj.agentInstructions.workflow`): define and write a spec, then implement through
+to a PR with an independent subagent review recorded as a PR comment and green CI, and merge
+(merge commit) only on the user's word, finishing with `proj done`.
 
 Each project can have a zellij session named after its slug (`programs.proj.zellij`). `proj
 session` starts it from the project's `zellij.kdl`, or a generated layout with a tab for the

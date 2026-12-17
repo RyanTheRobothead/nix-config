@@ -289,6 +289,27 @@ ok "PROJ_ZELLIJ=0 turns it off"
 proj --no-commit ls --json | python3 -c 'import json,sys; json.load(sys.stdin)' || fail "ls --json"
 ok "every operation is committed"
 
+# done: only for a merged, clean branch; removes the worktree and the remote branch.
+proj new tau -r app --no-fetch >/dev/null 2>&1
+TW=$PROJ_HOME/tau/repos/app
+echo feature >"$TW/feature"
+git -C "$TW" add feature && git -C "$TW" commit -qm feature && git -C "$TW" push -q -u origin tau 2>/dev/null
+expect_fail proj done app -p tau
+[ -d "$TW" ] || fail "done removed an unmerged worktree"
+git -C "$T/seed" fetch -q origin
+git -C "$T/seed" checkout -q develop && git -C "$T/seed" merge -q --ff-only origin/develop
+git -C "$T/seed" merge -q --no-ff origin/tau -m "Merge tau" && git -C "$T/seed" push -q origin develop
+echo dirt >>"$TW/feature"
+expect_fail proj done app -p tau
+git -C "$TW" checkout -q -- feature
+says "deleted tau on origin" proj done app -p tau || fail "done on a merged branch"
+[ ! -e "$TW" ] || fail "done kept the worktree"
+! git -C "$T/remote/app.git" rev-parse -q --verify refs/heads/tau >/dev/null || fail "done kept the remote branch"
+git -C "$REPOS_HOME/app" rev-parse -q --verify refs/heads/tau >/dev/null || fail "done deleted the local branch"
+! grep -q 'name: app' "$PROJ_HOME/tau/README.md" || fail "done left the frontmatter entry"
+git -C "$PROJ_HOME" log -1 --format=%s | grep -q 'proj: tau: done app' || fail "done not committed"
+ok "done removes a merged change's worktree and remote branch, and refuses otherwise"
+
 # Pushing the projects repo after each commit, in the background.
 git init -q --bare "$T/remote/projects.git"
 git -C "$PROJ_HOME" remote add origin "$T/remote/projects.git"
