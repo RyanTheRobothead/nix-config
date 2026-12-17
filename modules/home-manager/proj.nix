@@ -117,7 +117,7 @@ in
     defaultSetup = mkOption {
       type = types.nullOr types.lines;
       default = null;
-      description = "Shell run in every new worktree whose repo has no entry in setupHooks.";
+      description = "Shell run in every new worktree, before the repo's own entry in setupHooks.";
     };
 
     setupHooks = mkOption {
@@ -126,7 +126,7 @@ in
       example = lib.literalExpression ''
         { MADSci = "pdm install"; }
       '';
-      description = "Shell run in a new worktree of the repo with this name (its directory in reposDir).";
+      description = "Shell run in a new worktree of the repo with this name (its directory in reposDir), after defaultSetup.";
     };
 
     secretScan = mkOption {

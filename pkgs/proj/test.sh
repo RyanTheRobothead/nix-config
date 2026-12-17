@@ -40,6 +40,12 @@ echo "$PROJ_SLUG" >.setup-ran
 echo .setup-ran >>"$(git rev-parse --git-path info/exclude)"
 EOF
 chmod +x "$PROJ_SETUP_DIR/app"
+cat >"$PROJ_SETUP_DIR/default" <<'EOF'
+#!/bin/sh
+echo default >.default-ran
+echo .default-ran >>"$(git rev-parse --git-path info/exclude)"
+EOF
+chmod +x "$PROJ_SETUP_DIR/default"
 
 proj init
 proj init # idempotent
@@ -53,6 +59,7 @@ WT=$PROJ_HOME/alpha/repos/app
 [ "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$REPOS_HOME/app" rev-parse origin/develop)" ] || fail "not based on origin/HEAD"
 [ -z "$(git -C "$WT" config branch.alpha.merge || true)" ] || fail "new branch tracks its base"
 [ "$(cat "$WT/.setup-ran")" = alpha ] || fail "setup hook did not run"
+[ -f "$WT/.default-ran" ] || fail "default hook did not run alongside the repo's hook"
 grep -q 'name: app' "$PROJ_HOME/alpha/README.md" || fail "frontmatter lacks repo"
 grep -q 'Test brief' "$PROJ_HOME/alpha/README.md" || fail "brief lost"
 ok "add-repo creates a worktree from origin/HEAD and runs setup"

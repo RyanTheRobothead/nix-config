@@ -143,6 +143,26 @@ pcd <slug> [repo]                       # zsh: cd into a project or worktree
 `nix build .#projTool` runs `pkgs/proj/test.sh` against throwaway repos; add a case there when
 changing behaviour.
 
+## Foundry dev instances (foundry-dev)
+
+`foundry-dev` (`pkgs/foundry-dev/foundry_dev.py`, options in `modules/home-manager/foundry-dev.nix`)
+runs a development Foundry VTT container per proj project, so module and system work never
+touches production (`neofoundryvtt`). It uses the production container's image, listens on
+localhost at a port derived from the project slug, keeps data in `~/.local/share/foundry-dev/<slug>`,
+and bind-mounts each worktree under the project's `repos/` that holds a `system.json` or
+`module.json`. Declared dependencies that are not mounted are installed from their manifests.
+Only the account credentials and admin key from production's env file are passed in.
+
+```bash
+foundry-dev up [--world <id>]      # in a project: (re)start, print URL
+foundry-dev seed <world> [-n id]   # copy a production world in (production is only read)
+foundry-dev logs [-f] | url | ls | down [--all]
+```
+
+The EULA is accepted once by hand in any dev instance; the signed license is then shared by
+all of them (`~/.local/share/foundry-dev/license.json`). proj setup hooks in `home.nix` build
+CSS and packs for `swnr` and `characters-without-number` worktrees.
+
 ## Audiobook Ripping (aegis)
 
 `ripbook` rips multi-disc audiobook CDs into a single chaptered `.m4b` placed
