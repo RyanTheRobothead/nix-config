@@ -384,23 +384,20 @@ echo secret >"$KW/.env" && echo .env >>"$(git -C "$KW" rev-parse --git-path info
 says ", .env" proj done app -p kappa || fail "done did not list the ignored files it removed"
 ok "done refuses a remote tip the worktree lacks, unpushed commits and another branch; lists ignored files"
 
-# Pushing the projects repo after each commit, in the background.
+# proj never pushes the projects repo (a timer does); check reports what is unpushed.
 git init -q --bare "$T/remote/projects.git"
 git -C "$PROJ_HOME" remote add origin "$T/remote/projects.git"
 git -C "$PROJ_HOME" push -q -u origin main 2>/dev/null
 remote_head() { git -C "$T/remote/projects.git" rev-parse main; }
-pushed() { for _ in $(seq 50); do [ "$(remote_head)" = "$(git -C "$PROJ_HOME" rev-parse HEAD)" ] && return 0; sleep 0.1; done; return 1; }
-proj new pi >/dev/null 2>&1
-[ "$(remote_head)" != "$(git -C "$PROJ_HOME" rev-parse HEAD)" ] || fail "pushed without push configured"
-proj check >/dev/null 2>&1 && fail "check missed unpushed commits in the projects repo"
-says 'not pushed (git push)' proj check || fail "check hint without push"
-PROJ_PUSH=1 proj new rho >/dev/null 2>&1
-pushed || fail "commits not pushed"
-grep -q 'git push' "$XDG_STATE_HOME/proj/push.log" || fail "push not logged"
+proj check >/dev/null 2>&1 || fail "check before any new commit: $(proj check 2>&1)"
+echo '{"push": true}' >"$T/push.json"
+PROJ_CONFIG=$T/push.json proj new pi >/dev/null 2>&1
+[ "$(remote_head)" != "$(git -C "$PROJ_HOME" rev-parse HEAD)" ] || fail "proj pushed the projects repo"
+PROJ_CONFIG=$T/push.json proj check >/dev/null 2>&1 && fail "check missed unpushed commits in the projects repo"
+PROJ_CONFIG=$T/push.json says 'not pushed yet (proj-push.timer' proj check || fail "check hint with the push timer"
+says 'not pushed (git push)' proj check || fail "check hint without the push timer"
+git -C "$PROJ_HOME" push -q 2>/dev/null
 proj check >/dev/null 2>&1 || fail "check after push: $(proj check 2>&1)"
-PROJ_PUSH=1 proj --no-push new sigma >/dev/null 2>&1
-sleep 0.5
-[ "$(remote_head)" != "$(git -C "$PROJ_HOME" rev-parse HEAD)" ] || fail "--no-push pushed"
-ok "push sends the projects repo upstream after each commit; check reports unpushed commits"
+ok "proj never pushes the projects repo; check reports unpushed commits with the right hint"
 
 echo "all proj tests passed"

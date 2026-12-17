@@ -61,7 +61,7 @@ class Config:
     hooks_dir: Path | None
     zellij: bool = True
     tab_template: str | None = None
-    push: bool = False
+    push: bool = False  # a timer pushes the projects repo (proj itself never pushes it)
     commit: bool = True
 
     @property
@@ -90,7 +90,7 @@ class Config:
             hooks_dir=Path(hooks).expanduser() if hooks else None,
             zellij=os.environ.get("PROJ_ZELLIJ", "1" if cfg.get("zellij", True) else "0") != "0",
             tab_template=cfg.get("zellijTabTemplate"),
-            push=os.environ.get("PROJ_PUSH", "1" if cfg.get("push", False) else "0") != "0",
+            push=bool(cfg.get("push", False)),
         )
 
 
@@ -637,26 +637,6 @@ class Workspace:
         )
         if proc.returncode != 0:
             warn(f"could not commit to {root}; changes are staged:\n{proc.stdout.strip()}")
-            return
-        self.push()
-
-    def push(self) -> None:
-        """Push the projects repo to its upstream in the background, so a slow or
-        absent network never holds up a command. A failed push is logged and the
-        commits go with the next one; `proj check` reports any left behind."""
-        root = self.cfg.projects
-        if not self.cfg.push or not git_ok("rev-parse", "--verify", "-q", "@{upstream}", cwd=root):
-            return
-        log = self.cfg.state_dir / "push.log"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open("a") as out:
-            out.write(f"--- {datetime.datetime.now().isoformat(timespec='seconds')} git push\n")
-            out.flush()
-            subprocess.Popen(
-                ["git", "push", "--quiet"],
-                cwd=root, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
 
     # repos -------------------------------------------------------------
 
@@ -1260,8 +1240,14 @@ def cmd_check(ws: Workspace, args) -> None:
     if ws.is_repo() and git_ok("rev-parse", "--verify", "-q", "@{upstream}", cwd=ws.cfg.projects):
         ahead = git("rev-list", "--count", "@{upstream}..HEAD", cwd=ws.cfg.projects)
         if ahead != "0":
-            hint = f"see {ws.cfg.state_dir / 'push.log'}" if ws.cfg.push else "git push"
-            problems.append(f"{ws.cfg.projects}: {ahead} commit(s) not pushed ({hint})")
+            if ws.cfg.push:
+                problems.append(
+                    f"{ws.cfg.projects}: {ahead} commit(s) not pushed yet (proj-push.timer pushes "
+                    "every 15 min; `systemctl --user start proj-push` now; "
+                    "`journalctl --user -u proj-push` if it keeps failing)"
+                )
+            else:
+                problems.append(f"{ws.cfg.projects}: {ahead} commit(s) not pushed (git push)")
     if ws.is_repo():
         tracked = git("ls-files", "-s", cwd=ws.cfg.projects)
         for line in tracked.splitlines():
@@ -1354,7 +1340,6 @@ def build_parser() -> argparse.ArgumentParser:
         description="Projects in ~/projects, code in git worktrees of ~/repos.",
     )
     ap.add_argument("--no-commit", action="store_true", help="don't commit to the projects repo")
-    ap.add_argument("--no-push", action="store_true", help="don't push the projects repo, even if configured")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="command")
 
     def add(name, fn, help, aliases=()):
@@ -1451,7 +1436,6 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     cfg = Config.load()
     cfg.commit = not args.no_commit
-    cfg.push = cfg.push and not args.no_push
     try:
         args.fn(Workspace(cfg), args)
     except ProjError as e:

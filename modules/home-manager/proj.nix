@@ -24,6 +24,12 @@ let
 
   configDir = "${config.xdg.configHome}/proj";
 
+  pushScript = pkgs.writeShellScript "proj-push" ''
+    cd ${lib.escapeShellArg cfg.projectsDir} || exit 1
+    git rev-parse --verify -q '@{upstream}' >/dev/null || { echo "no upstream; nothing to push"; exit 0; }
+    exec git push --quiet
+  '';
+
   preCommit = pkgs.writeShellScript "proj-pre-commit" ''
     # Secret scan of what is being committed to the projects repo.
     exec ${lib.getExe pkgs.gitleaks} git --pre-commit --staged --redact --no-banner --verbose
@@ -180,10 +186,12 @@ in
       type = types.bool;
       default = false;
       description = ''
-        Push the projects repo to its upstream after each commit proj makes. The push runs in
-        the background and logs to ~/.local/state/proj/push.log; a failed one is retried with
-        the next commit, and `proj check` reports commits left unpushed. `proj --no-push`
-        skips it for one command.
+        Push the projects repo to its upstream every 15 minutes, with a systemd user timer
+        (`proj-push.timer`). User timers run only while you are logged in (no lingering); a run
+        missed meanwhile happens soon after the next login.
+        proj itself never pushes. Output goes to `journalctl --user -u proj-push`; a failed
+        run is retried by the next one, and `proj check` reports commits not pushed yet.
+        `systemctl --user start proj-push` pushes now.
       '';
     };
 
@@ -301,6 +309,36 @@ in
         text = instructions;
       })
     );
+
+    # systemd never starts a unit that is still running, so pushes cannot overlap.
+    systemd.user = lib.mkIf cfg.push {
+      services.proj-push = {
+        Unit.Description = "Push the projects repo (proj)";
+        Service = {
+          Type = "oneshot";
+          ExecStart = "${pushScript}";
+          # gh is git's credential helper (`!gh auth git-credential`).
+          Environment = [
+            "PATH=${
+              lib.makeBinPath [
+                pkgs.git
+                pkgs.gh
+              ]
+            }"
+            "GIT_TERMINAL_PROMPT=0"
+          ];
+          TimeoutStartSec = "5min";
+        };
+      };
+      timers.proj-push = {
+        Unit.Description = "Push the projects repo every 15 minutes (proj)";
+        Timer = {
+          OnCalendar = "*:0/15";
+          Persistent = true;
+        };
+        Install.WantedBy = [ "timers.target" ];
+      };
+    };
 
     home.activation.projInit = lib.mkIf cfg.initOnActivation (
       lib.hm.dag.entryAfter [ "linkGeneration" ] ''
