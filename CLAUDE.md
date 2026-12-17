@@ -126,8 +126,8 @@ The hooks will automatically run before each commit. Use `just fmt` or `nix fmt`
 `proj` (`pkgs/proj/proj.py`, a stdlib + ruamel.yaml Python script) manages projects in
 `~/projects`, each a directory with a README.md (YAML frontmatter + brief), a generated VS Code
 workspace, `scratch/`, and real git worktrees of `~/repos/*` under `<project>/repos/`.
-`~/projects` is its own private git repo; proj commits its own changes there (and, with
-`programs.proj.push`, pushes them in the background) and a gitleaks pre-commit hook guards it. Options are in `modules/home-manager/proj.nix` (enabled in
+`~/projects` is its own private git repo; proj commits its own changes there (with
+`programs.proj.push`, the `proj-push` systemd user timer pushes it every 15 minutes) and a gitleaks pre-commit hook guards it. Options are in `modules/home-manager/proj.nix` (enabled in
 `home-manager/home.nix`), which also writes the agent conventions into `~/.claude/CLAUDE.md`
 and `~/.config/opencode/AGENTS.md`.
 
