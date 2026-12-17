@@ -154,9 +154,10 @@ in
         description = ''
           A zellij session per project, named after its slug: `proj session` attaches to it
           (or switches to it from inside zellij), starting it with a tab for the project and
-          one per worktree, or with the project's own zellij.kdl. add-repo opens a tab in a
-          running session, mv renames it, and archive deletes a saved (exited) one. zellij
-          itself comes from PATH.
+          one per worktree, or with the project's own zellij.kdl. Only sessions proj started
+          (recorded in ~/.local/state/proj/zellij.json) are managed: add-repo opens a tab in
+          one, mv renames it, archive deletes a saved (exited) one; running sessions are never
+          killed. zellij itself comes from PATH.
         '';
       };
       tabTemplate = mkOption {

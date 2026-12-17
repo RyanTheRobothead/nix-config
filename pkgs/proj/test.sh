@@ -16,9 +16,11 @@ git config --global init.defaultBranch main
 git config --global push.autoSetupRemote true
 
 # A fake zellij, first on PATH, so tests never reach a real one. It logs its
-# arguments and keeps "<name> <live|exited>" lines in $ZJ_STATE.
-export ZJ_LOG=$T/zellij.log ZJ_STATE=$T/zellij.state XDG_CACHE_HOME=$T/cache
-mkdir -p "$T/bin" && : >"$ZJ_STATE" && export PATH=$T/bin:$PATH
+# arguments, keeps "<name> <live|exited>" lines in $ZJ_STATE and each session's
+# tab names in $ZJ_STATE.tabs.<name>.
+unset ZELLIJ ZELLIJ_SESSION_NAME ZELLIJ_PANE_ID
+export ZJ_LOG=$T/zellij.log ZJ_STATE=$T/zellij.state XDG_CACHE_HOME=$T/cache XDG_STATE_HOME=$T/state
+mkdir -p "$T/bin" && : >"$ZJ_STATE" && : >"$ZJ_LOG" && export PATH=$T/bin:$PATH
 echo "#!$(command -v bash)" >"$T/bin/zellij"
 cat >>"$T/bin/zellij" <<'EOF'
 echo "$*" >>"$ZJ_LOG"
@@ -31,21 +33,30 @@ list-sessions)
     if [ "$s" = exited ]; then echo "$n [Created 1s ago] (EXITED - attach to resurrect)"; else echo "$n [Created 1s ago] "; fi
   done <"$ZJ_STATE" ;;
 attach)
-  [ "$2" = --create-background ] || exit 2
+  if [ "$2" != --create-background ]; then [ -n "$(st "$2")" ] || exit 1; put "$2" live; exit 0; fi
   [ -z "${ZELLIJ+x}" ] || { echo "nested" >&2; exit 3; }
   [ "$(st "$3")" = live ] && { echo "Session already exists" >&2; exit 1; }
+  if [ "$5" = --default-layout ]; then sed -n 's/^ *tab name="\([^"]*\)".*/\1/p' "$6" >"$ZJ_STATE.tabs.$3"; fi
   put "$3" live ;;
 --session)
   [ "$(st "$2")" = live ] || exit 1
-  [ "$4" = rename-session ] && { put "$2" ""; put "$5" live; }
+  case $4 in
+  rename-session) put "$5" ""; put "$2" ""; put "$5" live; mv "$ZJ_STATE.tabs.$2" "$ZJ_STATE.tabs.$5" 2>/dev/null ;;
+  query-tab-names) cat "$ZJ_STATE.tabs.$2" 2>/dev/null ;;
+  new-tab) n=$2; while [ $# -gt 0 ]; do [ "$1" = --name ] && echo "$2" >>"$ZJ_STATE.tabs.$n"; shift; done ;;
+  esac
   exit 0 ;;
+action)
+  [ "$2" = switch-session ] && [ -n "${ZELLIJ+x}" ] || exit 1 ;;
 delete-session)
   [ "$(st "$2")" = exited ] || exit 1
-  put "$2" "" ;;
+  put "$2" ""; rm -f "$ZJ_STATE.tabs.$2" ;;
 *) exit 2 ;;
 esac
 EOF
 chmod +x "$T/bin/zellij"
+# Runs a command on a pseudo-terminal, as an interactive user would.
+on_tty() { python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' "$@"; }
 
 proj() { "$PROJ_BIN" "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -180,6 +191,12 @@ ok "clone makes a bare layout usable by new -r"
 
 # zellij: a session per project.
 ! grep -v '^list-sessions' "$ZJ_LOG" || fail "zellij acted with no session running"
+REG=$XDG_STATE_HOME/proj/zellij.json
+# Whether a command's output (stdout and stderr) contains a string. Not a pipe into
+# grep -q, which exits early and fails the pipeline by killing the command (pipefail).
+says() { local want=$1 out; shift; out=$("$@" 2>&1) || true; grep -qF -- "$want" <<<"$out"; }
+reg() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sessions"].get(sys.argv[2], {}))' "$REG" "$1"; }
+log_has() { grep -qF -- "$1" "$ZJ_LOG"; }
 proj new zeta -r app --no-fetch >/dev/null 2>&1
 L=$(proj session zeta --print-layout)
 grep -qF "cwd \"$PROJ_HOME/zeta\"" <<<"$L" || fail "layout cwd: $L"
@@ -189,39 +206,83 @@ grep -qF 'plugin location="zellij:tab-bar"' <<<"$L" || fail "layout tab template
 expect_fail proj session zeta </dev/null
 [ "$(ZELLIJ=0 ZELLIJ_SESSION_NAME=other proj session zeta -d 2>/dev/null)" = zeta ] || fail "session -d"
 grep -q "^zeta live$" "$ZJ_STATE" || fail "session not started"
-grep -qF "attach --create-background zeta options --default-layout $T/cache/proj/zellij/zeta.kdl --default-cwd $PROJ_HOME/zeta" "$ZJ_LOG" \
-  || fail "session started without its layout: $(cat "$ZJ_LOG")"
+log_has "attach --create-background zeta options --default-layout $T/cache/proj/zellij/zeta-" || fail "started without its layout: $(cat "$ZJ_LOG")"
+[ "$(reg zeta)" = "{'project': '$PROJ_HOME/zeta'}" ] || fail "session not registered: $(reg zeta)"
 proj session zeta -d >/dev/null 2>&1 || fail "session -d on a running session"
 proj ls | grep -q '^● zeta' || fail "ls does not mark the session: $(proj ls)"
 proj status zeta | grep -q 'zellij session: running' || fail "status"
-ok "session starts a project's zellij session with a tab per worktree"
+ok "session starts and registers a project's zellij session with a tab per worktree"
 
 proj add-repo app -p zeta -n app2 -b zeta-two --no-fetch >/dev/null 2>&1
-grep -qF -- "--session zeta action new-tab --name app2 --cwd $PROJ_HOME/zeta/repos/app2 --no-focus" "$ZJ_LOG" \
-  || fail "add-repo opened no tab: $(cat "$ZJ_LOG")"
-proj rm-repo app2 -p zeta 2>&1 | grep -q 'close it yourself' || fail "rm-repo did not mention the tab"
-grep -q 'close-tab' "$ZJ_LOG" && fail "rm-repo closed a tab"
+log_has "--session zeta action new-tab --name app2 --cwd $PROJ_HOME/zeta/repos/app2 --no-focus" || fail "add-repo opened no tab"
+says 'close it yourself' proj rm-repo app2 -p zeta || fail "rm-repo did not mention the tab"
+log_has close-tab && fail "rm-repo closed a tab"
 echo '// mine' >"$PROJ_HOME/zeta/zellij.kdl"
 [ "$(proj session zeta --print-layout)" = "// mine" ] || fail "project zellij.kdl ignored"
 rm "$PROJ_HOME/zeta/zellij.kdl"
-ok "add-repo opens a tab in a running session; rm-repo leaves tabs alone"
+sed -i 's/^zeta live$/zeta exited/' "$ZJ_STATE"
+: >"$ZJ_LOG"
+says 'gets a tab for app3' proj add-repo app -p zeta -n app3 -b zeta-three --no-fetch || fail "add-repo to a saved session"
+says Resurrected proj session zeta -d || fail "saved session not resurrected"
+log_has "new-tab --name app3" || fail "resurrect did not add the new worktree's tab"
+log_has "new-tab --name app " && fail "resurrect duplicated a tab"
+ok "add-repo opens a tab in a running session, or on resurrection; rm-repo leaves tabs alone"
 
-proj mv zeta eta >/dev/null 2>&1
+# Run as a user would, on a terminal: attach outside zellij, switch inside it.
+: >"$ZJ_LOG"
+on_tty "$PROJ_BIN" session zeta >/dev/null || fail "attach"
+log_has "attach zeta" || fail "did not attach: $(cat "$ZJ_LOG")"
+ZELLIJ=0 ZELLIJ_SESSION_NAME=other on_tty "$PROJ_BIN" session zeta >/dev/null || fail "switch"
+log_has "action switch-session zeta" || fail "did not switch: $(cat "$ZJ_LOG")"
+ZELLIJ=0 on_tty "$PROJ_BIN" session zeta >/dev/null || fail "switch without a session name"
+[ "$(grep -c 'switch-session zeta' "$ZJ_LOG")" = 2 ] || fail "nested attach when ZELLIJ_SESSION_NAME is unset"
+ZELLIJ=0 ZELLIJ_SESSION_NAME=zeta says 'Already in' on_tty "$PROJ_BIN" session zeta || fail "already in"
+expect_fail on_tty sh -c "\"$PROJ_BIN\" session zeta >/dev/null"
+ok "session attaches on a terminal, switches inside zellij, and needs a terminal"
+
+proj mv zeta/ eta >/dev/null 2>&1
 grep -q "^eta live$" "$ZJ_STATE" && ! grep -q "^zeta " "$ZJ_STATE" || fail "mv did not rename the session"
+[ "$(reg eta)" = "{'project': '$PROJ_HOME/eta', 'stale': True}" ] && [ "$(reg zeta)" = "{}" ] || fail "registry after mv: $(cat "$REG")"
 sed -i 's/^eta live$/eta exited/' "$ZJ_STATE"
 proj ls | grep -q '^○ eta' || fail "ls does not mark a saved session"
-proj archive eta 2>/dev/null
-! grep -q "^eta " "$ZJ_STATE" || fail "archive kept the saved session"
-echo "theta live" >>"$ZJ_STATE"
-proj new theta >/dev/null 2>&1
-proj archive theta 2>&1 | grep -q 'still running' || fail "archive did not mention the live session"
-grep -q "^theta live$" "$ZJ_STATE" || fail "archive touched a live session"
+: >"$ZJ_LOG"
+says 'paths from before a rename' proj session eta -d || fail "stale saved session resurrected"
+log_has "attach --create-background eta options --default-layout" || fail "stale session not rebuilt"
+ok "mv renames the session; a saved one from before the rename is rebuilt"
+
+echo "mu live" >>"$ZJ_STATE"
+says 'keeps its name' proj mv eta mu || fail "mv renamed onto a taken session name"
+grep -q "^eta live$" "$ZJ_STATE" && grep -q "^mu live$" "$ZJ_STATE" || fail "sessions after a blocked rename"
+says "wasn't started by proj" proj session mu -d || fail "foreign session not flagged"
+proj ls | grep -q '^  mu' || fail "ls marks a session proj doesn't own"
+: >"$ZJ_LOG"
+proj add-repo app -p mu -n app4 -b mu-four --no-fetch >/dev/null 2>&1
+log_has new-tab && fail "add-repo opened a tab in a session proj doesn't own"
+sed -i 's/^mu live$/mu exited/' "$ZJ_STATE"
+proj archive mu >/dev/null 2>&1
+grep -q "^mu exited$" "$ZJ_STATE" || fail "archive deleted a session proj doesn't own"
+ok "sessions proj didn't start are never renamed, deleted or given tabs"
+
+proj new nu >/dev/null 2>&1
+proj session nu -d >/dev/null 2>&1
+says 'still running' proj archive nu || fail "archive did not mention the live session"
+grep -q "^nu live$" "$ZJ_STATE" || fail "archive touched a live session"
+[ "$(reg nu)" = "{'project': '$PROJ_HOME/archive/nu'}" ] || fail "registry after archive: $(reg nu)"
+proj unarchive nu >/dev/null 2>&1
+[ "$(reg nu)" = "{'project': '$PROJ_HOME/nu'}" ] || fail "registry after unarchive: $(reg nu)"
+proj session nu -d >/dev/null 2>&1 || fail "unarchived project lost its session"
+proj archive nu >/dev/null 2>&1
+git -C "$PROJ_HOME" rm -rq archive/nu && rm -rf "$PROJ_HOME/archive/nu" && git -C "$PROJ_HOME" commit -qm "drop nu"
+proj new nu >/dev/null 2>&1
+says "belongs to $PROJ_HOME/archive/nu" proj session nu -d || fail "a new project took over an archived one's session"
+ok "archive keeps a running session tied to the archived project"
+
 : >"$ZJ_LOG"
 PROJ_ZELLIJ=0 proj new iota -r app --no-fetch >/dev/null 2>&1
 expect_fail env PROJ_ZELLIJ=0 "$PROJ_BIN" session iota -d
 PROJ_ZELLIJ=0 proj ls | grep -q '^iota' || fail "ls with zellij off"
 [ ! -s "$ZJ_LOG" ] || fail "zellij called while off: $(cat "$ZJ_LOG")"
-ok "mv renames, archive retires saved sessions, and PROJ_ZELLIJ=0 turns it off"
+ok "PROJ_ZELLIJ=0 turns it off"
 
 [ -z "$(git -C "$PROJ_HOME" status --porcelain)" ] || fail "projects repo dirty at end: $(git -C "$PROJ_HOME" status --porcelain)"
 [ "$(git -C "$PROJ_HOME" log --oneline | wc -l)" -ge 8 ] || fail "expected a commit per operation"
