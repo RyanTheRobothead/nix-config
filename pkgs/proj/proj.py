@@ -642,18 +642,20 @@ class Workspace:
 
     def push(self) -> None:
         """Push the projects repo to its upstream in the background, so a slow or
-        absent network never holds up a command. A failed push is logged and the
-        commits go with the next one; `proj check` reports any left behind."""
+        absent network never holds up a command. Pushes take a lock and run one at a
+        time (see push_worker). A failed push is logged and the commits go with the
+        next one; `proj check` reports any left behind."""
         root = self.cfg.projects
         if not self.cfg.push or not git_ok("rev-parse", "--verify", "-q", "@{upstream}", cwd=root):
             return
         log = self.cfg.state_dir / "push.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a") as out:
-            out.write(f"--- {datetime.datetime.now().isoformat(timespec='seconds')} git push\n")
+            out.write(f"--- {now()} git push\n")
             out.flush()
             subprocess.Popen(
-                ["git", "push", "--quiet"],
+                [sys.executable, str(Path(__file__).resolve()), PUSH_WORKER,
+                 str(root), str(self.cfg.state_dir / "push.lock")],
                 cwd=root, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
@@ -1447,7 +1449,45 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+PUSH_WORKER = "__push"  # internal: what Workspace.push runs in the background
+
+
+def now() -> str:
+    return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+def push_worker(root: str, lock: str) -> int:
+    """Push `root` while holding an exclusive lock on `lock`, so pushes from commands
+    run back to back never race (a racing push is rejected, leaving origin/<branch>
+    stale). A push that waited pushes whatever HEAD is by then, so a queue of them
+    ends with everything pushed. The wait is bounded, so a hung push cannot pile up
+    waiting processes; what it skipped goes with the next push. Output goes to the
+    log the caller redirected stdout to."""
+    import fcntl
+    import time
+
+    wait = float(os.environ.get("PROJ_PUSH_LOCK_WAIT", "300"))
+    deadline = time.monotonic() + wait
+    with open(lock, "a") as fh:
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    print(f"--- {now()} git push skipped: another push is still running", flush=True)
+                    return 1
+                time.sleep(0.2)
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        code = subprocess.run(["git", "push", "--quiet"], cwd=root, env=env).returncode
+        print(f"--- {now()} git push done" + (f": failed (exit {code})" if code else ""), flush=True)
+        return code
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == [PUSH_WORKER] and len(argv) == 3:
+        return push_worker(argv[1], argv[2])
     args = build_parser().parse_args(argv)
     cfg = Config.load()
     cfg.commit = not args.no_commit

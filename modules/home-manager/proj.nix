@@ -181,9 +181,10 @@ in
       default = false;
       description = ''
         Push the projects repo to its upstream after each commit proj makes. The push runs in
-        the background and logs to ~/.local/state/proj/push.log; a failed one is retried with
-        the next commit, and `proj check` reports commits left unpushed. `proj --no-push`
-        skips it for one command.
+        the background and logs to ~/.local/state/proj/push.log. Pushes take a lock and run
+        one at a time, so commands run back to back don't race; one that waits more than five
+        minutes gives up. A failed or skipped push is retried with the next commit, and
+        `proj check` reports commits left unpushed. `proj --no-push` skips it for one command.
       '';
     };
 
