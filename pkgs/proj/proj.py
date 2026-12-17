@@ -58,6 +58,8 @@ class Config:
     branch_prefix: str
     setup_dir: Path
     hooks_dir: Path | None
+    zellij: bool = True
+    tab_template: str | None = None
     commit: bool = True
 
     @classmethod
@@ -80,6 +82,8 @@ class Config:
             branch_prefix=cfg.get("branchPrefix", ""),
             setup_dir=p("PROJ_SETUP_DIR", "setupDir", "~/.config/proj/setup"),
             hooks_dir=Path(hooks).expanduser() if hooks else None,
+            zellij=os.environ.get("PROJ_ZELLIJ", "1" if cfg.get("zellij", True) else "0") != "0",
+            tab_template=cfg.get("zellijTabTemplate"),
         )
 
 
@@ -258,6 +262,81 @@ def update_json_file(path: Path, mutate) -> bool:
 
 
 # --------------------------------------------------------------------------
+# zellij: one session per project, named after its slug
+
+# Zellij's default layout: a tab bar above each tab and a status bar below.
+DEFAULT_TAB_TEMPLATE = """\
+pane size=1 borderless=true {
+    plugin location="zellij:tab-bar"
+}
+children
+pane size=2 borderless=true {
+    plugin location="zellij:status-bar"
+}
+"""
+SESSION_ENV = ("ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID")
+
+
+def kdl_str(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+class Zellij:
+    """The few zellij commands proj needs. Inert when disabled or not installed."""
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.enabled = cfg.zellij and shutil.which("zellij") is not None
+
+    def _run(self, *args: str, detach_env: bool = False) -> subprocess.CompletedProcess:
+        env = None
+        if detach_env:
+            # A server started from inside a session must not think it is nested.
+            env = {k: v for k, v in os.environ.items() if k not in SESSION_ENV}
+        try:
+            return subprocess.run(["zellij", *args], capture_output=True, text=True, env=env)
+        except OSError as e:
+            return subprocess.CompletedProcess(["zellij", *args], 127, "", str(e))
+
+    def sessions(self) -> dict[str, str]:
+        """Session name -> "live" or "exited" (resurrectable)."""
+        if not self.enabled:
+            return {}
+        out = {}
+        for line in self._run("list-sessions", "--no-formatting").stdout.splitlines():
+            name, sep, rest = line.partition(" [Created ")
+            if sep:
+                out[name] = "exited" if "EXITED" in rest else "live"
+        return out
+
+    def state(self, name: str) -> str | None:
+        return self.sessions().get(name)
+
+    @staticmethod
+    def current() -> str | None:
+        return os.environ.get("ZELLIJ_SESSION_NAME") if os.environ.get("ZELLIJ") is not None else None
+
+    def start(self, name: str, layout: Path | None, cwd: Path) -> None:
+        """Start a session in the background, or resurrect an exited one."""
+        args = ["attach", "--create-background", name]
+        if layout is not None:
+            args += ["options", "--default-layout", str(layout), "--default-cwd", str(cwd)]
+        r = self._run(*args, detach_env=True)
+        if r.returncode != 0 and "already exists" not in r.stderr + r.stdout:
+            raise ProjError(f"zellij could not start session {name}: {(r.stderr or r.stdout).strip()}")
+
+    def action(self, name: str, *args: str) -> bool:
+        r = self._run("--session", name, "action", *args)
+        if r.returncode != 0:
+            warn(f"zellij {' '.join(args[:1])} in session {name}: {(r.stderr or r.stdout).strip()}")
+        return r.returncode == 0
+
+    def delete(self, name: str) -> bool:
+        """Delete an exited session's saved state. Never touches a live one."""
+        return self._run("delete-session", name).returncode == 0
+
+
+# --------------------------------------------------------------------------
 # Projects
 
 yaml = YAML()
@@ -383,6 +462,37 @@ class Project:
         return changed
 
 
+    @property
+    def session(self) -> str:
+        return self.slug
+
+    def names(self) -> list[str]:
+        return [str(e["name"]) for e in self.repos if isinstance(e, dict) and e.get("name")]
+
+    def zellij_layout(self) -> Path:
+        """The project's own zellij.kdl, else a generated layout: a tab for the
+        project directory, then one per worktree."""
+        own = self.path / "zellij.kdl"
+        if own.exists():
+            return own
+        template = self.cfg.tab_template if self.cfg.tab_template is not None else DEFAULT_TAB_TEMPLATE
+        lines = ["layout {", f"    cwd {kdl_str(str(self.path))}"]
+        if template.strip():
+            lines.append("    default_tab_template {")
+            lines += [f"        {l}" if l.strip() else "" for l in template.strip().splitlines()]
+            lines.append("    }")
+        lines.append(f"    tab name={kdl_str(self.slug)} focus=true")
+        for name in self.names():
+            rel = f"{self.cfg.worktree_dir}/{name}"
+            lines.append(f"    tab name={kdl_str(name)} cwd={kdl_str(rel)}")
+        lines.append("}")
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "proj" / "zellij"
+        cache.mkdir(parents=True, exist_ok=True)
+        out = cache / f"{self.slug}.kdl"
+        out.write_text("\n".join(lines) + "\n")
+        return out
+
+
 # --------------------------------------------------------------------------
 # The workspace of projects
 
@@ -390,6 +500,7 @@ class Project:
 class Workspace:
     def __init__(self, cfg: Config):
         self.cfg = cfg
+        self.zellij = Zellij(cfg)
 
     # lookup ----------------------------------------------------------
 
@@ -679,6 +790,9 @@ def cmd_add_repo(ws: Workspace, args) -> None:
     p.save()
     changed = p.write_generated()
     ws.commit([p.readme, *changed], f"proj: {p.slug}: add {wt.name}")
+    if ws.zellij.state(p.session) == "live":
+        if ws.zellij.action(p.session, "new-tab", "--name", wt.name, "--cwd", str(wt), "--no-focus"):
+            info(f"{p.slug}: opened tab {wt.name} in zellij session {p.session}")
     print(wt)
 
 
@@ -694,6 +808,8 @@ def cmd_rm_repo(ws: Workspace, args) -> None:
     changed = p.write_generated()
     ws.commit([p.readme, *changed], f"proj: {p.slug}: remove {args.name}")
     info(f"{p.slug}: removed worktree {args.name} (its branch is kept)")
+    if ws.zellij.state(p.session) == "live":
+        info(f"{p.slug}: zellij session {p.session} may still have a tab in {args.name}; close it yourself")
 
 
 def _sync(ws: Workspace, p: Project, fetch: bool) -> list[Path]:
@@ -784,6 +900,7 @@ def cmd_archive(ws: Workspace, args) -> None:
     p.path.rename(dest)
     ws.commit([old, dest], f"proj: archive {p.slug}")
     info(f"Archived {p.slug} to {dest}; `proj unarchive {p.slug}` brings it back")
+    _retire_session(ws, p.session, "archived")
 
 
 def cmd_unarchive(ws: Workspace, args) -> None:
@@ -812,6 +929,9 @@ def cmd_mv(ws: Workspace, args) -> None:
         raise ProjError(f"project {new} already exists")
     old_ws = p.workspace_file
     old = p.path
+    session = ws.zellij.state(p.session)
+    if session and ws.zellij.state(new):
+        raise ProjError(f"a zellij session named {new} already exists")
     old.rename(dest)
     p = Project(ws.cfg, dest)
     if old_ws.name != p.workspace_file.name and (dest / old_ws.name).exists():
@@ -824,10 +944,23 @@ def cmd_mv(ws: Workspace, args) -> None:
     p.write_generated()
     ws.commit([old, dest], f"proj: mv {args.old} {new}")
     info(f"Renamed {args.old} to {new}; branches keep their names")
+    if session == "live":
+        if ws.zellij.action(args.old, "rename-session", new):
+            info(f"Renamed zellij session {args.old} to {new}; its shells are still in the old paths")
+    elif session == "exited":
+        _retire_session(ws, args.old, "renamed")
     print(dest)
 
 
-def _row(p: Project) -> dict:
+def _retire_session(ws: Workspace, name: str, why: str) -> None:
+    state = ws.zellij.state(name)
+    if state == "exited" and ws.zellij.delete(name):
+        info(f"Deleted the saved zellij session {name}: the project was {why}")
+    elif state == "live":
+        info(f"zellij session {name} is still running; end it with `zellij delete-session --force {name}`")
+
+
+def _row(p: Project, sessions: dict[str, str] | None = None) -> dict:
     repos = []
     for e in p.repos:
         if isinstance(e, dict) and e.get("name"):
@@ -850,6 +983,7 @@ def _row(p: Project) -> dict:
         "title": str(p.fm.get("title", p.slug)),
         "status": str(p.fm.get("status", "")),
         "path": str(p.path),
+        "session": (sessions or {}).get(p.session),
         "repos": repos,
     }
 
@@ -862,7 +996,8 @@ def cmd_ls(ws: Workspace, args) -> None:
         for p in projects:
             print(p.slug)
         return
-    rows = [_row(p) for p in projects]
+    sessions = ws.zellij.sessions()
+    rows = [_row(p, sessions) for p in projects]
     if args.json:
         print(json.dumps(rows, indent=2))
         return
@@ -871,11 +1006,19 @@ def cmd_ls(ws: Workspace, args) -> None:
         return
     w = max(len(r["slug"]) for r in rows)
     sw = max(len(r["status"]) for r in rows)
+    dot = {"live": "●", "exited": "○"}
+    zcol = ws.zellij.enabled
     for r in rows:
         repos = " ".join(f"{x['name']}{x['marker']}" for x in r["repos"])
-        print(f"{r['slug']:<{w}}  {r['status']:<{sw}}  {r['title']}" + (f"  [{repos}]" if repos else ""))
+        z = f"{dot.get(r['session'], ' ')} " if zcol else ""
+        print(f"{z}{r['slug']:<{w}}  {r['status']:<{sw}}  {r['title']}" + (f"  [{repos}]" if repos else ""))
+    legend = []
     if any(x["marker"] for r in rows for x in r["repos"]):
-        print("\n* uncommitted changes   ↑n commits on no remote   ! worktree missing (proj sync)")
+        legend.append("* uncommitted changes   ↑n commits on no remote   ! worktree missing (proj sync)")
+    if zcol and any(r["session"] for r in rows):
+        legend.append("● zellij session running   ○ saved session (proj session resurrects it)")
+    if legend:
+        print("\n" + "\n".join(legend))
 
 
 def cmd_status(ws: Workspace, args) -> None:
@@ -885,12 +1028,16 @@ def cmd_status(ws: Workspace, args) -> None:
             projects = [ws.here()]
         except ProjError:
             projects = ws.all_projects()
-    rows = [_row(p) for p in projects]
+    sessions = ws.zellij.sessions()
+    rows = [_row(p, sessions) for p in projects]
     if args.json:
         print(json.dumps(rows if len(rows) != 1 else rows[0], indent=2))
         return
     for r in rows:
         print(f"{r['slug']} ({r['status']}): {r['title']}\n  {r['path']}")
+        if ws.zellij.enabled:
+            z = {"live": "running", "exited": "saved (proj session resurrects it)"}
+            print(f"  zellij session: {z.get(r['session'], 'none (proj session starts one)')}")
         for x in r["repos"]:
             print(f"  {x['name']:<20} {x['branch']:<24} {x['state']}")
         if not r["repos"]:
@@ -966,6 +1113,35 @@ def cmd_code(ws: Workspace, args) -> None:
     p = ws.find(args.project, archived=True)
     p.write_generated()
     os.execvp("code", ["code", str(p.workspace_file)])
+
+
+def cmd_session(ws: Workspace, args) -> None:
+    p = ws.find(args.project)
+    if args.print_layout:
+        print(p.zellij_layout().read_text(), end="")
+        return
+    z = ws.zellij
+    if not z.enabled:
+        raise ProjError("zellij integration is off (zellij in proj's config), or zellij is not on PATH")
+    name, current = p.session, z.current()
+    if not args.detach and not sys.stdin.isatty():
+        raise ProjError("attaching needs a terminal; use --detach to only start the session")
+    state = z.state(name)
+    if state is None:
+        z.start(name, p.zellij_layout(), p.path)
+        info(f"Started zellij session {name}")
+    elif state == "exited" and (args.detach or current is not None):
+        # `zellij attach` resurrects in the foreground; switch-session can't.
+        z.start(name, None, p.path)
+        info(f"Resurrected zellij session {name}")
+    if args.detach:
+        print(name)
+    elif current == name:
+        info(f"Already in zellij session {name}")
+    elif current is not None:
+        os.execvp("zellij", ["zellij", "action", "switch-session", name])
+    else:
+        os.execvp("zellij", ["zellij", "attach", name])
 
 
 # --------------------------------------------------------------------------
@@ -1047,6 +1223,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = add("code", cmd_code, "open a project's VS Code workspace")
     sp.add_argument("project", nargs="?")
+
+    sp = add(
+        "session", cmd_session,
+        "attach to a project's zellij session (switch to it from inside zellij), starting it "
+        "with a tab per worktree, or the project's own zellij.kdl, if it isn't running",
+        aliases=["z"],
+    )
+    sp.add_argument("project", nargs="?")
+    sp.add_argument("-d", "--detach", action="store_true", help="only start or resurrect it")
+    sp.add_argument("--print-layout", action="store_true", help="print the layout a new session gets")
     return ap
 
 

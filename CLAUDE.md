@@ -138,10 +138,17 @@ proj ls | status | check                # overview, per-project state, unsafe/or
 proj sync [slug]                        # recreate/adopt worktrees, regenerate workspace
 proj archive <slug> | unarchive | mv    # refuse on dirty or unpushed work without --force
 pcd <slug> [repo]                       # zsh: cd into a project or worktree
+pz [slug]                               # zsh: proj session, the project's zellij session
 ```
 
-`nix build .#projTool` runs `pkgs/proj/test.sh` against throwaway repos; add a case there when
-changing behaviour.
+Each project can have a zellij session named after its slug (`programs.proj.zellij`). `proj
+session` starts it from the project's `zellij.kdl`, or a generated layout with a tab for the
+project and one per worktree, then attaches (or switches, from inside zellij). add-repo opens a
+tab in a running session, mv renames it, archive deletes a saved one; live sessions are never
+killed. Agents must not drive these sessions: they are the user's terminals.
+
+`nix build .#projTool` runs `pkgs/proj/test.sh` against throwaway repos, with a fake `zellij`
+first on PATH; add a case there when changing behaviour.
 
 ## Foundry dev instances (foundry-dev)
 
