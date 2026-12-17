@@ -909,41 +909,68 @@ def cmd_rm_repo(ws: Workspace, args) -> None:
     _remove_repo(ws, ws.find(args.project), args.name, args.force, "remove")
 
 
+def _merged_by_merge_commit(repo: Path, tip: str, base: str) -> bool:
+    """Whether tip is the second parent of a merge on base's first-parent line:
+    what merging its PR with a merge commit makes."""
+    out = git("log", "--first-parent", "--merges", "-n", "5000", "--format=%P", base, cwd=repo)
+    return any(tip in line.split()[1:] for line in out.splitlines())
+
+
 def cmd_done(ws: Workspace, args) -> None:
-    """Finish a merged change: remove its worktree and delete its remote branch."""
+    """Finish a merged change: delete its remote branch and remove its worktree.
+
+    Deliberately narrow, since it deletes a remote branch: only a branch proj
+    created for this worktree, merged with a merge commit into the remote's
+    actual default branch, with nothing on the remote branch beyond that."""
     p = ws.find(args.project)
     name = args.name
     wt = p.worktree_path(name)
-    if p.entry(name) is None or not is_worktree(wt):
+    entry = p.entry(name)
+    if entry is None or not is_worktree(wt):
         raise ProjError(f"{p.slug} has no worktree named {name}")
     branch = git("branch", "--show-current", cwd=wt)
-    remote = remote_name(wt)
-    if not branch or not remote:
-        raise ProjError(f"{p.slug}/{name}: needs a branch and a remote (use rm-repo)")
-    if not args.no_fetch:
-        git("fetch", "--quiet", "--prune", remote, cwd=wt)
-    base = default_base(wt)
-    if not base.startswith(f"{remote}/"):
-        raise ProjError(f"{p.slug}/{name}: no default branch found on {remote}")
-    if base == f"{remote}/{branch}":
-        raise ProjError(f"{p.slug}/{name} is on the default branch {base}; use rm-repo")
-    if not git_ok("merge-base", "--is-ancestor", "HEAD", base, cwd=wt):
-        raise ProjError(f"{p.slug}/{name}: {branch} is not merged into {base}; merge its PR first")
+    if not branch or branch != str(entry.get("branch", "")):
+        raise ProjError(f"{p.slug}/{name} is on {branch or 'a detached HEAD'}, not its recorded branch "
+                        f"{entry.get('branch')}; use rm-repo")
+    if "base" not in entry:
+        raise ProjError(f"{p.slug}/{name}: proj didn't create {branch}, so it won't delete it; use rm-repo")
+    remote = git("config", f"branch.{branch}.remote", cwd=wt, check=False) or remote_name(wt)
+    if not remote:
+        raise ProjError(f"{p.slug}/{name} has no remote; use rm-repo")
     state = worktree_state(wt)
     if state.unsafe:
         raise ProjError(f"{p.slug}/{name}: {state.describe()}; deal with it, or use rm-repo")
+    git("fetch", "--quiet", "--prune", remote, cwd=wt)
+    # The remote's real default branch: a local origin/HEAD can be stale.
+    head = git("ls-remote", "--symref", remote, "HEAD", cwd=wt, check=False)
+    m = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", head, re.M)
+    if not m:
+        raise ProjError(f"could not find {remote}'s default branch")
+    base = f"{remote}/{m.group(1)}"
+    if m.group(1) == branch:
+        raise ProjError(f"{p.slug}/{name} is on the default branch {base}; use rm-repo")
+    local = git("rev-parse", "HEAD", cwd=wt)
+    remote_ref = f"refs/remotes/{remote}/{branch}"
+    remote_tip = git("rev-parse", remote_ref, cwd=wt) if has_ref(wt, remote_ref) else None
+    tip = remote_tip or local
+    if not git_ok("merge-base", "--is-ancestor", local, base, cwd=wt) or not _merged_by_merge_commit(wt, tip, base):
+        raise ProjError(
+            f"{p.slug}/{name}: {branch} (at {tip[:7]}) has not been merged into {base} with a merge "
+            f"commit; merge its PR first, or use rm-repo"
+        )
     repo = repo_root_of(wt)
-    remote_branch = has_ref(repo, f"refs/remotes/{remote}/{branch}")
-    _remove_repo(ws, p, name, False, "done")
-    if remote_branch and not args.keep_remote:
+    if remote_tip and not args.keep_remote:
+        # The lease makes the push fail if anything landed on the branch since the fetch.
         r = subprocess.run(
-            ["git", "push", "--quiet", remote, "--delete", branch],
+            ["git", "push", "--quiet", f"--force-with-lease=refs/heads/{branch}:{remote_tip}",
+             remote, "--delete", branch],
             cwd=repo, capture_output=True, text=True,
         )
-        if r.returncode == 0:
-            info(f"{p.slug}: deleted {branch} on {remote}")
-        else:
-            warn(f"could not delete {branch} on {remote}: {(r.stderr or r.stdout).strip()}")
+        if r.returncode != 0:
+            raise ProjError(f"could not delete {branch} on {remote}, so the worktree is kept; "
+                            f"rerun proj done once that's fixed:\n{(r.stderr or r.stdout).strip()}")
+        info(f"{p.slug}: deleted {branch} on {remote}")
+    _remove_repo(ws, p, name, False, "done")
 
 
 def _sync(ws: Workspace, p: Project, fetch: bool) -> list[Path]:
@@ -1354,7 +1381,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("name", help="the worktree's name under repos/")
     sp.add_argument("-p", "--project")
     sp.add_argument("--keep-remote", action="store_true", help="don't delete the remote branch")
-    sp.add_argument("--no-fetch", action="store_true")
 
     sp = add("sync", cmd_sync, "make worktrees and generated files match the frontmatter")
     sp.add_argument("project", nargs="?", help="default: every project")

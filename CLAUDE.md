@@ -137,7 +137,7 @@ proj add-repo <repo> [-b branch]        # inside a project
 proj ls | status | check                # overview, per-project state, unsafe/orphan worktrees
 proj sync [slug]                        # recreate/adopt worktrees, regenerate workspace
 proj archive <slug> | unarchive | mv    # refuse on dirty or unpushed work without --force
-proj done <worktree>                    # after merge: remove worktree, delete remote branch
+proj done <worktree>                    # after merge: delete remote branch, remove worktree
 pcd <slug> [repo]                       # zsh: cd into a project or worktree
 pz [slug]                               # zsh: proj session, the project's zellij session
 ```

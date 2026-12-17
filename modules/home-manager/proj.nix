@@ -84,27 +84,33 @@ let
     1. Define. Explore and agree on the change with the user. End by writing a short spec
        under the project README's Notes heading: goal, approach, what is out of scope, and
        how we will know it is done. Then wait for the user to say to implement it.
-    2. Implement, all the way to a clean PR. The user's go-ahead to implement is permission
-       to commit, push and open a PR for this change without asking again.
+    2. Implement, all the way to a clean PR. The user's go-ahead to implement is permission,
+       here and in phase 3, to commit to this change's branch, push it, and open and update
+       its PR without asking again. It is not permission to push any other branch (above all
+       the default branch), to force-push other than `--force-with-lease` to this branch, to
+       push to other repos, or to merge.
        - One worktree and branch per change:
          `proj add-repo <repo> -n <repo>-<topic> -b ${cfg.branchPrefix}<slug>-<topic>`.
        - Build and test it, commit, push, and open a PR against the default branch.
-       - Independent review: start a fresh subagent and give it only the spec and the PR
-         (its number, or the diff), not your reasoning or conclusions. It reports findings,
-         most severe first, and does not edit, commit, push or post anything.
+       - Independent review: start a fresh subagent and give it the spec and the diff (the
+         output of `gh pr diff <n>`, or a commit range to read in the worktree). Not the PR
+         description, earlier review comments, your reasoning or your conclusions. It
+         reports findings, most severe first, and does not edit, commit, push or post.
        - Fix the findings that hold up; for each one you set aside, decide and say why.
          Review again only after substantial fixes, at most two rounds in all.
        - Post one PR comment recording the review: each finding and what was done about it.
        - Wait for CI and fix failures. If a failure is not caused by the change, report it
-         rather than retrying.
+         rather than retrying. If the repo has no CI, run its tests yourself and say so.
        - Hand back: the PR link, the review's outcome, CI status, and anything you could not
          verify. Do not merge.
     3. Feedback. The user's feedback returns to phase 2 on the same branch and PR. The next
        review covers the whole diff against the updated spec, not only the new commits.
-    4. Merge, only when the user says so. Check CI is green on the final commit, merge with
-       a merge commit (`gh pr merge <n> --merge`, without --delete-branch), then run
-       `proj done <worktree>`: it checks the branch is merged, removes the worktree (keeping
-       the local branch) and deletes the remote branch. Add a line to the Notes.
+    4. Merge, only when the user explicitly tells you to merge this PR. Approval, praise or
+       "looks good" is not that. Check CI is green on the final commit, merge with a merge
+       commit (`gh pr merge <n> --merge`, without --delete-branch), then run
+       `proj done <worktree>`: it checks the branch was merged, deletes the remote branch and
+       removes the worktree (keeping the local branch). If it refuses, report why rather than
+       working around it. Add a line to the Notes.
   ''
   + lib.optionalString (
     cfg.agentInstructions.extraText != ""
