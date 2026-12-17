@@ -1455,13 +1455,18 @@ def now() -> str:
     return datetime.datetime.now().isoformat(timespec="seconds")
 
 
+class _Terminated(Exception):
+    pass
+
+
 def push_worker(root: str, lock: str) -> int:
     """Push `root` while holding an exclusive lock on `lock`, so pushes from commands
     run back to back never race (a racing push is rejected, leaving origin/<branch>
     stale). A push that waited pushes whatever HEAD is by then, so a queue of them
-    ends with everything pushed. Both the wait and the push are bounded, so a hung
-    push can neither pile up waiting processes nor hold the lock for long; what a
-    skipped or killed push missed goes with the next one. Output goes to the log the
+    ends with everything pushed. The wait is bounded, so pushes stuck behind a hung
+    one give up rather than pile up; the push itself gets a generous limit, so a hung
+    one frees the lock eventually but a large, slow one still finishes. What a
+    skipped or stopped push missed goes with the next one. Output goes to the log the
     caller redirected stdout to, each line tagged with this worker's pid."""
     import fcntl
     import signal
@@ -1472,9 +1477,29 @@ def push_worker(root: str, lock: str) -> int:
     def log(msg: str) -> None:
         print(f"--- {now()} {tag} {msg}", flush=True)
 
+    def on_signal(signum, frame):
+        raise _Terminated
+
+    def stop(proc: subprocess.Popen) -> None:
+        """Stop git and everything in its process group (ssh, hooks): SIGTERM first,
+        so git removes its ref locks, then SIGKILL."""
+        for sig, grace in ((signal.SIGTERM, 5), (signal.SIGKILL, None)):
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                return
+            try:
+                proc.wait(timeout=grace)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGHUP, on_signal)
+    proc = None
     try:
         wait = float(os.environ.get("PROJ_PUSH_LOCK_WAIT", "300"))
-        limit = float(os.environ.get("PROJ_PUSH_TIMEOUT", "240"))
+        limit = float(os.environ.get("PROJ_PUSH_TIMEOUT", "1800"))
         deadline = time.monotonic() + wait
         with open(lock, "a") as fh:
             while True:
@@ -1487,23 +1512,30 @@ def push_worker(root: str, lock: str) -> int:
                         return 1
                     time.sleep(0.2)
             log("started")
-            # git inherits the lock, so if this worker dies the lock lasts until git
-            # exits too; its own process group lets a timeout kill ssh and hooks with it.
+            # Only this worker holds the lock: anything git leaves running (a
+            # credential cache daemon) must not inherit it. If this worker is stopped
+            # it stops git first; its own process group takes ssh and hooks with it.
             proc = subprocess.Popen(
                 ["git", "push", "--quiet"],
                 cwd=root, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-                stdin=subprocess.DEVNULL, pass_fds=(fh.fileno(),), start_new_session=True,
+                stdin=subprocess.DEVNULL, start_new_session=True,
             )
             try:
                 code = proc.wait(timeout=limit)
             except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
+                stop(proc)
                 log(f"failed (timed out after {limit:g}s)")
                 return 1
             log("done" if code == 0 else f"failed (exit {code})")
             return code
+    except _Terminated:
+        if proc is not None:
+            stop(proc)
+        log("failed (terminated)")
+        return 1
     except Exception as e:  # never end without saying so
+        if proc is not None and proc.poll() is None:
+            stop(proc)
         log(f"failed: {e}")
         return 1
 

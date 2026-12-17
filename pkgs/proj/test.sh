@@ -409,7 +409,7 @@ PLOG=$XDG_STATE_HOME/proj/push.log
 HOOK=$T/remote/projects.git/hooks/pre-receive
 echo "#!$(command -v bash)" >"$HOOK"
 cat >>"$HOOK" <<EOF
-[ -e "$T/slow" ] && sleep 10
+[ -e "$T/slow" ] && echo \$\$ >"$T/hook.pid" && sleep 10
 mkdir "$T/in-push" 2>/dev/null || echo overlap >>"$T/overlaps"
 sleep 0.4
 rmdir "$T/in-push"
@@ -460,10 +460,25 @@ PROJ_PUSH=1 PROJ_PUSH_TIMEOUT=1 proj new phi1 >/dev/null 2>&1
 settled || fail "hung push not killed: $(cat "$PLOG")"
 grep -q 'failed (timed out after 1s)' "$PLOG" || fail "push timeout not logged: $(cat "$PLOG")"
 [ "$(remote_head)" != "$(git -C "$PROJ_HOME" rev-parse HEAD)" ] || fail "hung push landed"
+! kill -0 "$(cat "$T/hook.pid")" 2>/dev/null || fail "the hung push's hook was left running"
 rm "$T/slow"
 PROJ_PUSH=1 proj new phi2 >/dev/null 2>&1
 settled && pushed || fail "commits of a killed push not sent with the next: $(cat "$PLOG")"
 [ ! -e "$T/overlaps" ] || fail "a killed push left its hook running"
 ok "a push that runs too long is killed and frees the lock"
+
+# A worker stopped mid-push stops git and its hook, says so, and frees the lock.
+: >"$PLOG" && rm -f "$T/hook.pid" && touch "$T/slow"
+PROJ_PUSH=1 proj new phi3 >/dev/null 2>&1
+for _ in $(seq 50); do [ -e "$T/hook.pid" ] && break; sleep 0.1; done
+[ -e "$T/hook.pid" ] || fail "slow push never reached the hook: $(cat "$PLOG")"
+kill "$(sed -n 's/.*git push \[\([0-9]*\)\] started$/\1/p' "$PLOG")"
+settled || fail "stopped worker did not log: $(cat "$PLOG")"
+grep -q 'failed (terminated)' "$PLOG" || fail "termination not logged: $(cat "$PLOG")"
+! kill -0 "$(cat "$T/hook.pid")" 2>/dev/null || fail "a stopped worker left its hook running"
+rm "$T/slow"
+PROJ_PUSH=1 proj new phi4 >/dev/null 2>&1
+settled && pushed || fail "commits of a stopped push not sent with the next: $(cat "$PLOG")"
+ok "a worker stopped mid-push stops git and its hook and frees the lock"
 
 echo "all proj tests passed"
