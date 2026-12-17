@@ -1243,7 +1243,8 @@ def cmd_check(ws: Workspace, args) -> None:
             if ws.cfg.push:
                 problems.append(
                     f"{ws.cfg.projects}: {ahead} commit(s) not pushed yet (proj-push.timer pushes "
-                    "every 15 min; `systemctl --user start proj-push` now)"
+                    "every 15 min; `systemctl --user start proj-push` now; "
+                    "`journalctl --user -u proj-push` if it keeps failing)"
                 )
             else:
                 problems.append(f"{ws.cfg.projects}: {ahead} commit(s) not pushed (git push)")

@@ -392,7 +392,6 @@ remote_head() { git -C "$T/remote/projects.git" rev-parse main; }
 proj check >/dev/null 2>&1 || fail "check before any new commit: $(proj check 2>&1)"
 echo '{"push": true}' >"$T/push.json"
 PROJ_CONFIG=$T/push.json proj new pi >/dev/null 2>&1
-sleep 0.5
 [ "$(remote_head)" != "$(git -C "$PROJ_HOME" rev-parse HEAD)" ] || fail "proj pushed the projects repo"
 PROJ_CONFIG=$T/push.json proj check >/dev/null 2>&1 && fail "check missed unpushed commits in the projects repo"
 PROJ_CONFIG=$T/push.json says 'not pushed yet (proj-push.timer' proj check || fail "check hint with the push timer"

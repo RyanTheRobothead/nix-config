@@ -25,7 +25,7 @@ let
   configDir = "${config.xdg.configHome}/proj";
 
   pushScript = pkgs.writeShellScript "proj-push" ''
-    cd ${lib.escapeShellArg cfg.projectsDir} 2>/dev/null || { echo "no projects dir"; exit 0; }
+    cd ${lib.escapeShellArg cfg.projectsDir} || exit 1
     git rev-parse --verify -q '@{upstream}' >/dev/null || { echo "no upstream; nothing to push"; exit 0; }
     exec git push --quiet
   '';
@@ -187,7 +187,8 @@ in
       default = false;
       description = ''
         Push the projects repo to its upstream every 15 minutes, with a systemd user timer
-        (`proj-push.timer`; a run missed while the machine was off happens soon after boot).
+        (`proj-push.timer`). User timers run only while you are logged in (no lingering); a run
+        missed meanwhile happens soon after the next login.
         proj itself never pushes. Output goes to `journalctl --user -u proj-push`; a failed
         run is retried by the next one, and `proj check` reports commits not pushed yet.
         `systemctl --user start proj-push` pushes now.
