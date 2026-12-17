@@ -409,6 +409,7 @@ PLOG=$XDG_STATE_HOME/proj/push.log
 HOOK=$T/remote/projects.git/hooks/pre-receive
 echo "#!$(command -v bash)" >"$HOOK"
 cat >>"$HOOK" <<EOF
+[ -e "$T/slow" ] && sleep 10
 mkdir "$T/in-push" 2>/dev/null || echo overlap >>"$T/overlaps"
 sleep 0.4
 rmdir "$T/in-push"
@@ -416,18 +417,19 @@ EOF
 chmod +x "$HOOK"
 settled() { # every push started has finished or given up
   for _ in $(seq 150); do
-    [ "$(grep -c ' git push$' "$PLOG")" = "$(grep -c ' git push \(done\|skipped\)' "$PLOG")" ] && return 0
+    [ "$(grep -c '] queued$' "$PLOG")" = "$(grep -cE '] (done|failed|skipped)' "$PLOG")" ] && return 0
     sleep 0.1
   done
   return 1
 }
 git -C "$PROJ_HOME" push -q 2>/dev/null
+settled || fail "earlier pushes did not finish: $(cat "$PLOG")"
 : >"$PLOG"
 for s in tau1 tau2 tau3 tau4; do PROJ_PUSH=1 proj new "$s" >/dev/null 2>&1; done
 settled || fail "pushes did not finish: $(cat "$PLOG")"
 [ ! -e "$T/overlaps" ] || fail "pushes overlapped"
 grep -qiE 'error|rejected|fatal|failed|skipped' "$PLOG" && fail "push errors: $(cat "$PLOG")"
-[ "$(grep -c ' git push$' "$PLOG")" = 4 ] || fail "not one push per command: $(cat "$PLOG")"
+[ "$(grep -c '] queued$' "$PLOG")" = 4 ] || fail "not one push per command: $(cat "$PLOG")"
 [ "$(remote_head)" = "$(git -C "$PROJ_HOME" rev-parse HEAD)" ] || fail "remote not at HEAD"
 [ "$(git -C "$PROJ_HOME" rev-parse '@{upstream}')" = "$(git -C "$PROJ_HOME" rev-parse HEAD)" ] ||
   fail "origin/main left stale"
@@ -441,6 +443,7 @@ f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX); open(sys.argv[2], "w"
   "$XDG_STATE_HOME/proj/push.lock" "$T/locked" &
 HOLDER=$!
 for _ in $(seq 50); do [ -e "$T/locked" ] && break; sleep 0.1; done
+[ -e "$T/locked" ] || fail "test lock holder never took the lock"
 PROJ_PUSH=1 PROJ_PUSH_LOCK_WAIT=1 proj new upsilon1 >/dev/null 2>&1
 settled || fail "lock wait did not time out: $(cat "$PLOG")"
 grep -q 'skipped: another push is still running' "$PLOG" || fail "timeout not logged: $(cat "$PLOG")"
@@ -449,5 +452,18 @@ kill "$HOLDER" && wait "$HOLDER" 2>/dev/null || true
 PROJ_PUSH=1 proj new upsilon2 >/dev/null 2>&1
 settled && pushed || fail "commits skipped by a timed-out push not sent with the next"
 ok "a push that waits too long for the lock gives up; the next push sends its commits"
+
+# A hung push is killed with its hook and frees the lock; the next push sends its commits.
+: >"$PLOG"
+touch "$T/slow"
+PROJ_PUSH=1 PROJ_PUSH_TIMEOUT=1 proj new phi1 >/dev/null 2>&1
+settled || fail "hung push not killed: $(cat "$PLOG")"
+grep -q 'failed (timed out after 1s)' "$PLOG" || fail "push timeout not logged: $(cat "$PLOG")"
+[ "$(remote_head)" != "$(git -C "$PROJ_HOME" rev-parse HEAD)" ] || fail "hung push landed"
+rm "$T/slow"
+PROJ_PUSH=1 proj new phi2 >/dev/null 2>&1
+settled && pushed || fail "commits of a killed push not sent with the next: $(cat "$PLOG")"
+[ ! -e "$T/overlaps" ] || fail "a killed push left its hook running"
+ok "a push that runs too long is killed and frees the lock"
 
 echo "all proj tests passed"

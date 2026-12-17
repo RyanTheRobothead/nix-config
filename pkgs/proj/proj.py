@@ -651,14 +651,13 @@ class Workspace:
         log = self.cfg.state_dir / "push.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a") as out:
-            out.write(f"--- {now()} git push\n")
-            out.flush()
-            subprocess.Popen(
+            worker = subprocess.Popen(
                 [sys.executable, str(Path(__file__).resolve()), PUSH_WORKER,
                  str(root), str(self.cfg.state_dir / "push.lock")],
                 cwd=root, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
+            out.write(f"--- {now()} git push [{worker.pid}] queued\n")
 
     # repos -------------------------------------------------------------
 
@@ -1460,28 +1459,53 @@ def push_worker(root: str, lock: str) -> int:
     """Push `root` while holding an exclusive lock on `lock`, so pushes from commands
     run back to back never race (a racing push is rejected, leaving origin/<branch>
     stale). A push that waited pushes whatever HEAD is by then, so a queue of them
-    ends with everything pushed. The wait is bounded, so a hung push cannot pile up
-    waiting processes; what it skipped goes with the next push. Output goes to the
-    log the caller redirected stdout to."""
+    ends with everything pushed. Both the wait and the push are bounded, so a hung
+    push can neither pile up waiting processes nor hold the lock for long; what a
+    skipped or killed push missed goes with the next one. Output goes to the log the
+    caller redirected stdout to, each line tagged with this worker's pid."""
     import fcntl
+    import signal
     import time
 
-    wait = float(os.environ.get("PROJ_PUSH_LOCK_WAIT", "300"))
-    deadline = time.monotonic() + wait
-    with open(lock, "a") as fh:
-        while True:
+    tag = f"git push [{os.getpid()}]"
+
+    def log(msg: str) -> None:
+        print(f"--- {now()} {tag} {msg}", flush=True)
+
+    try:
+        wait = float(os.environ.get("PROJ_PUSH_LOCK_WAIT", "300"))
+        limit = float(os.environ.get("PROJ_PUSH_TIMEOUT", "240"))
+        deadline = time.monotonic() + wait
+        with open(lock, "a") as fh:
+            while True:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        log("skipped: another push is still running")
+                        return 1
+                    time.sleep(0.2)
+            log("started")
+            # git inherits the lock, so if this worker dies the lock lasts until git
+            # exits too; its own process group lets a timeout kill ssh and hooks with it.
+            proc = subprocess.Popen(
+                ["git", "push", "--quiet"],
+                cwd=root, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                stdin=subprocess.DEVNULL, pass_fds=(fh.fileno(),), start_new_session=True,
+            )
             try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    print(f"--- {now()} git push skipped: another push is still running", flush=True)
-                    return 1
-                time.sleep(0.2)
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-        code = subprocess.run(["git", "push", "--quiet"], cwd=root, env=env).returncode
-        print(f"--- {now()} git push done" + (f": failed (exit {code})" if code else ""), flush=True)
-        return code
+                code = proc.wait(timeout=limit)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                log(f"failed (timed out after {limit:g}s)")
+                return 1
+            log("done" if code == 0 else f"failed (exit {code})")
+            return code
+    except Exception as e:  # never end without saying so
+        log(f"failed: {e}")
+        return 1
 
 
 def main(argv: list[str] | None = None) -> int:
