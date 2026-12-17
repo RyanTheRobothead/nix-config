@@ -44,6 +44,8 @@ in
 
   programs.proj = {
     enable = true;
+    # ~/projects goes to the private RyanTheRobothead/projects (Forgejo later).
+    push = true;
     # New worktrees get the main checkout's untracked local files, and its
     # .envrc allowed if it is the same file the main checkout already has.
     defaultSetup = ''

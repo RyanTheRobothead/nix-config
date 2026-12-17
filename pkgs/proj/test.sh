@@ -289,4 +289,23 @@ ok "PROJ_ZELLIJ=0 turns it off"
 proj --no-commit ls --json | python3 -c 'import json,sys; json.load(sys.stdin)' || fail "ls --json"
 ok "every operation is committed"
 
+# Pushing the projects repo after each commit, in the background.
+git init -q --bare "$T/remote/projects.git"
+git -C "$PROJ_HOME" remote add origin "$T/remote/projects.git"
+git -C "$PROJ_HOME" push -q -u origin main 2>/dev/null
+remote_head() { git -C "$T/remote/projects.git" rev-parse main; }
+pushed() { for _ in $(seq 50); do [ "$(remote_head)" = "$(git -C "$PROJ_HOME" rev-parse HEAD)" ] && return 0; sleep 0.1; done; return 1; }
+proj new pi >/dev/null 2>&1
+[ "$(remote_head)" != "$(git -C "$PROJ_HOME" rev-parse HEAD)" ] || fail "pushed without push configured"
+proj check >/dev/null 2>&1 && fail "check missed unpushed commits in the projects repo"
+says 'not pushed (git push)' proj check || fail "check hint without push"
+PROJ_PUSH=1 proj new rho >/dev/null 2>&1
+pushed || fail "commits not pushed"
+grep -q 'git push' "$XDG_STATE_HOME/proj/push.log" || fail "push not logged"
+proj check >/dev/null 2>&1 || fail "check after push: $(proj check 2>&1)"
+PROJ_PUSH=1 proj --no-push new sigma >/dev/null 2>&1
+sleep 0.5
+[ "$(remote_head)" != "$(git -C "$PROJ_HOME" rev-parse HEAD)" ] || fail "--no-push pushed"
+ok "push sends the projects repo upstream after each commit; check reports unpushed commits"
+
 echo "all proj tests passed"

@@ -135,6 +135,17 @@ in
       description = "Shell run in a new worktree of the repo with this name (its directory in reposDir), after defaultSetup.";
     };
 
+    push = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Push the projects repo to its upstream after each commit proj makes. The push runs in
+        the background and logs to ~/.local/state/proj/push.log; a failed one is retried with
+        the next commit, and `proj check` reports commits left unpushed. `proj --no-push`
+        skips it for one command.
+      '';
+    };
+
     secretScan = mkOption {
       type = types.bool;
       default = true;
@@ -218,6 +229,7 @@ in
           reposDir
           worktreeDir
           branchPrefix
+          push
           ;
         setupDir = "${configDir}/setup";
         hooksDir = if cfg.secretScan then "${configDir}/hooks" else null;
