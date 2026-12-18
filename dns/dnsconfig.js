@@ -64,9 +64,7 @@ D("ryandlewis.dev", REG_NONE, DnsProvider(DSP_DESEC),
   // deSEC's 3600 minimum (immich and plex were 14400).
   A("*", CERBERUS),
   A("cloud", CERBERUS),
-  A("foundry", CERBERUS),
   A("immich", CERBERUS),
-  A("neofoundry", CERBERUS),
   A("plex", CERBERUS),
   A("request", CERBERUS),
   A("warden", CERBERUS),
@@ -77,6 +75,15 @@ D("ryandlewis.dev", REG_NONE, DnsProvider(DSP_DESEC),
   sleeperservice("test"),
   sleeperservice("hs"),
   sleeperservice("ntfy"),
+
+  // Phase 2 batch 2: proxied to Aegis by nginx here instead of SWAG on
+  // Cerberus. IPv4 only, as Cerberus served them, so the proxy host is the one
+  // thing that changes; AAAA follows once IPv6 is proven from a client.
+  // Rollback: point these back at CERBERUS (audiobookshelf: delete it, so the
+  // wildcard catches it again).
+  A("audiobookshelf", SLEEPERSERVICE_V4),
+  A("foundry", SLEEPERSERVICE_V4),
+  A("neofoundry", SLEEPERSERVICE_V4),
 
   // Proton Mail. mailsec is Proton's backup MX at 20, per its setup guides
   // (Squarespace had both at 10, which splits delivery between them).
