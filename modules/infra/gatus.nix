@@ -86,11 +86,11 @@ let
         warden = "/alive";
       };
 
-  # Cerberus's side services, until it is decommissioned in Phase 2. Smokeping
-  # and LibreSpeed run on both hosts for batch 1's parallel week.
+  # Cerberus's side services, until it is decommissioned in Phase 2. Its
+  # LibreSpeed is stopped (batch 1); Smokeping stays until this host's copy
+  # has been collecting again since the 2026-12-14 outage.
   cerberus = [
     (http "cerberus" "smokeping" "http://cerberus:8888")
-    (http "cerberus" "librespeed" "http://cerberus:8889")
     (check "cerberus" "swag-https" "tcp://cerberus:443" [ "[CONNECTED] == true" ])
   ];
 
