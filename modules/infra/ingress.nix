@@ -4,6 +4,31 @@
 # _acme-challenge TXT records, so one wildcard covers every service name and
 # keeps them out of certificate transparency logs.
 { config, pkgs, ... }:
+let
+  # Aegis's tailnet address, not its MagicDNS name: nginx resolves upstream
+  # names when it loads its config, and this host resolves only through
+  # MagicDNS, which isn't up early in boot. A failed load would take every
+  # vhost here down with it. Headscale (Phase 2 batch 4) changes this address.
+  aegis = "100.117.195.49";
+
+  # A public name proxied to a service on Aegis over the tailnet, matching
+  # what SWAG on Cerberus did for it (Phase 2): websockets, its upload limit,
+  # and SWAG's 240 s timeouts instead of the 60 s default.
+  aegisProxy = port: maxBodySize: {
+    useACMEHost = "ryandlewis.dev";
+    forceSSL = true;
+    extraConfig = "client_max_body_size ${maxBodySize};";
+    locations."/" = {
+      proxyPass = "http://${aegis}:${toString port}";
+      proxyWebsockets = true;
+      extraConfig = ''
+        proxy_connect_timeout 240s;
+        proxy_send_timeout 240s;
+        proxy_read_timeout 240s;
+      '';
+    };
+  };
+in
 {
   sops.secrets.desec_token_acme_sleeperservice.sopsFile = ../../secrets/sleeperservice/desec.yaml;
   sops.templates."acme-desec-env".content = ''
@@ -53,6 +78,11 @@
         <p>SleeperService ingress works.</p>
       '';
     };
+
+    # Phase 2 batch 2: names that SWAG on Cerberus proxied to Aegis
+    virtualHosts."foundry.ryandlewis.dev" = aegisProxy 30000 "300M";
+    virtualHosts."neofoundry.ryandlewis.dev" = aegisProxy 30001 "300M";
+    virtualHosts."audiobookshelf.ryandlewis.dev" = aegisProxy 13378 "0";
   };
 
   networking.firewall.allowedTCPPorts = [
