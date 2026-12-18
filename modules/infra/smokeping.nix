@@ -12,7 +12,12 @@
 # ping count. Cerberus also pinged foundry, plex, jellyfin and cloud by their
 # public names, which only ever reached its own SWAG (and would reach this
 # host after the cutover), so home is measured over the tailnet instead.
-{ config, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   port = 8888;
 
@@ -104,7 +109,14 @@ in
   # delay five failures hit the start limit and the service stays dead: it
   # did after the 2026-12-14 upgrade reboot, for three days, while the UI
   # kept serving old graphs. Retry every 30 s for as long as it takes.
+  #
+  # The upstream module makes multi-user.target require smokeping, so that
+  # first failed start also failed the target, which stayed inactive, and
+  # switch-to-configuration doesn't start new services for an inactive
+  # target. Want it instead: a slow start no longer takes the target down.
   systemd.services.smokeping = {
+    requiredBy = lib.mkForce [ ];
+    wantedBy = [ "multi-user.target" ];
     wants = [ "network-online.target" ];
     after = [
       "network-online.target"
