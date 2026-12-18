@@ -13,7 +13,8 @@ let
 
   # A public name proxied to a service on Aegis over the tailnet, matching
   # what SWAG on Cerberus did for it (Phase 2): websockets, its upload limit,
-  # and SWAG's 240 s timeouts instead of the 60 s default.
+  # SWAG's 240 s timeouts instead of the 60 s default, and rewriting absolute
+  # http:// redirects to https:// (recommendedProxySettings turns that off).
   aegisProxy = port: maxBodySize: {
     useACMEHost = "ryandlewis.dev";
     forceSSL = true;
@@ -25,6 +26,7 @@ let
         proxy_connect_timeout 240s;
         proxy_send_timeout 240s;
         proxy_read_timeout 240s;
+        proxy_redirect http:// $scheme://;
       '';
     };
   };
