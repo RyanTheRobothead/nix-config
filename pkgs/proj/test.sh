@@ -17,7 +17,10 @@ git config --global push.autoSetupRemote true
 
 # A fake zellij, first on PATH, so tests never reach a real one. It logs its
 # arguments, keeps "<name> <live|exited>" lines in $ZJ_STATE and each session's
-# tab names in $ZJ_STATE.tabs.<name>.
+# tabs in $ZJ_STATE.tabs.<name>: a line per tab, "<name>\t<cwd>[\t<command>]", whose
+# line number less one is its id and its one terminal pane's id; "#closed" once
+# closed. No cwd means no terminal pane (zellij makes them lazily); the command
+# defaults to an idle zsh. ZJ_NO_LIST=1 makes it a zellij without list-tabs/list-panes.
 unset ZELLIJ ZELLIJ_SESSION_NAME ZELLIJ_PANE_ID
 export ZJ_LOG=$T/zellij.log ZJ_STATE=$T/zellij.state XDG_CACHE_HOME=$T/cache XDG_STATE_HOME=$T/state
 mkdir -p "$T/bin" && : >"$ZJ_STATE" && : >"$ZJ_LOG" && export PATH=$T/bin:$PATH
@@ -36,14 +39,39 @@ attach)
   if [ "$2" != --create-background ]; then [ -n "$(st "$2")" ] || exit 1; put "$2" live; exit 0; fi
   [ -z "${ZELLIJ+x}" ] || { echo "nested" >&2; exit 3; }
   [ "$(st "$3")" = live ] && { echo "Session already exists" >&2; exit 1; }
-  if [ "$5" = --default-layout ]; then sed -n 's/^ *tab name="\([^"]*\)".*/\1/p' "$6" >"$ZJ_STATE.tabs.$3"; fi
+  if [ "$5" = --default-layout ]; then
+    sed -n -e 's|^ *tab name="\([^"]*\)" cwd="\([^"]*\)".*|\1\t'"$8"'/\2|p' \
+      -e 's|^ *tab name="\([^"]*\)" focus=true$|\1\t'"$8"'|p' "$6" >"$ZJ_STATE.tabs.$3"
+  fi
   put "$3" live ;;
 --session)
   [ "$(st "$2")" = live ] || exit 1
   case $4 in
   rename-session) put "$5" ""; put "$2" ""; put "$5" live; mv "$ZJ_STATE.tabs.$2" "$ZJ_STATE.tabs.$5" 2>/dev/null ;;
-  query-tab-names) cat "$ZJ_STATE.tabs.$2" 2>/dev/null ;;
-  new-tab) n=$2; while [ $# -gt 0 ]; do [ "$1" = --name ] && echo "$2" >>"$ZJ_STATE.tabs.$n"; shift; done ;;
+  query-tab-names) grep -v '^#closed$' "$ZJ_STATE.tabs.$2" 2>/dev/null | cut -f1 ;;
+  new-tab)
+    f=$ZJ_STATE.tabs.$2 name="" cwd=""
+    while [ $# -gt 0 ]; do case $1 in --name) name=$2 ;; --cwd) cwd=$2 ;; esac; shift; done
+    printf '%s\t%s\n' "$name" "$cwd" >>"$f"; echo $(($(grep -c '' "$f") - 1)) ;;
+  list-tabs | list-panes)
+    [ -z "${ZJ_NO_LIST:-}" ] || { echo "unrecognized subcommand '$4'" >&2; exit 2; }
+    python3 -c '
+import json, sys
+out = []
+for i, line in enumerate(open(sys.argv[2]).read().splitlines()):
+    if line == "#closed":
+        continue
+    name, cwd, cmd = (line.split("\t") + ["", "", ""])[:3]
+    if sys.argv[1] == "list-tabs":
+        out.append({"tab_id": i, "position": len(out), "name": name})
+        continue
+    out.append({"id": 1000 + i, "is_plugin": True, "tab_id": i, "tab_name": name, "plugin_url": "tab-bar"})
+    if cwd:
+        out.append({"id": i, "is_plugin": False, "tab_id": i, "tab_name": name, "exited": False,
+                    "pane_command": cmd or "/run/current-system/sw/bin/zsh", "pane_cwd": cwd})
+print(json.dumps(out))
+' "$4" "$ZJ_STATE.tabs.$2" ;;
+  close-tab-by-id) sed -i "$(($5 + 1))s/.*/#closed/" "$ZJ_STATE.tabs.$2" ;;
   esac
   exit 0 ;;
 action)
@@ -215,8 +243,43 @@ ok "session starts and registers a project's zellij session with a tab per workt
 
 proj add-repo app -p zeta -n app2 -b zeta-two --no-fetch >/dev/null 2>&1
 log_has "--session zeta action new-tab --name app2 --cwd $PROJ_HOME/zeta/repos/app2 --no-focus" || fail "add-repo opened no tab"
-says 'close it yourself' proj rm-repo app2 -p zeta || fail "rm-repo did not mention the tab"
-log_has close-tab && fail "rm-repo closed a tab"
+ZT=$ZJ_STATE.tabs.zeta TAB=$'\t'
+tab() { grep -q "^$1$TAB" "$ZT"; } # whether session zeta has an open tab of that name
+last_id() { echo $(($(grep -c '' "$ZT") - 1)); }
+says 'closed tab app2 in zellij session zeta' proj rm-repo app2 -p zeta || fail "rm-repo did not close the tab"
+! tab app2 && tab zeta && tab app || fail "rm-repo closed the wrong tabs: $(cat "$ZT")"
+# A worktree named like the project: its tab goes, the project's tab stays.
+proj add-repo app -p zeta -n zeta -b zeta-same --no-fetch >/dev/null 2>&1
+says 'closed tab zeta' proj rm-repo zeta -p zeta || fail "rm-repo did not close a worktree tab named like the project"
+grep -q "^zeta$TAB$PROJ_HOME/zeta\$" "$ZT" || fail "rm-repo closed the project tab: $(cat "$ZT")"
+# A tab whose panes zellij hasn't made yet holds nothing to lose.
+proj add-repo app -p zeta -n lazy -b zeta-lazy --no-fetch >/dev/null 2>&1
+sed -i "s|^\(lazy$TAB\).*|\1|" "$ZT"
+says 'closed tab lazy' proj rm-repo lazy -p zeta || fail "rm-repo did not close a tab with no panes"
+ok "rm-repo closes the removed worktree's idle tab, and only that tab"
+
+proj add-repo app -p zeta -n busy -b zeta-busy --no-fetch >/dev/null 2>&1
+sed -i "s|^busy$TAB.*|&${TAB}nvim README|" "$ZT"
+says 'tab busy is still running nvim README; close it yourself' proj rm-repo busy -p zeta || fail "rm-repo with a busy tab"
+tab busy || fail "rm-repo closed a tab with a command running"
+[ ! -e "$PROJ_HOME/zeta/repos/busy" ] || fail "a busy tab blocked removing the worktree"
+proj add-repo app -p zeta -n own -b zeta-own --no-fetch >/dev/null 2>&1
+ZELLIJ=0 ZELLIJ_SESSION_NAME=zeta ZELLIJ_PANE_ID=$(last_id) says 'the one proj is running in' proj rm-repo own -p zeta \
+  || fail "rm-repo from inside the tab"
+tab own || fail "rm-repo closed the tab it runs in"
+proj add-repo app -p zeta -n moved -b zeta-moved --no-fetch >/dev/null 2>&1
+sed -i "s|^\(moved$TAB\).*|\1$T|" "$ZT"
+says 'a tab named moved is outside the worktree; left it open' proj rm-repo moved -p zeta || fail "rm-repo with a tab elsewhere"
+tab moved || fail "rm-repo closed a tab outside the worktree"
+proj add-repo app -p zeta -n old -b zeta-old --no-fetch >/dev/null 2>&1
+ZJ_NO_LIST=1 says 'may still have a tab in old' proj rm-repo old -p zeta || fail "rm-repo without list-panes"
+tab old || fail "rm-repo closed a tab without seeing its panes"
+proj add-repo app -p zeta -n solo -b zeta-solo --no-fetch >/dev/null 2>&1
+cp "$ZT" "$T/tabs.saved" && grep "^solo$TAB" "$T/tabs.saved" >"$ZT"
+says 'tab solo is the session'\''s only tab' proj rm-repo solo -p zeta || fail "rm-repo with the session's only tab"
+tab solo || fail "rm-repo closed the session's last tab"
+cp "$T/tabs.saved" "$ZT"
+ok "rm-repo leaves open a busy tab, its own tab, a tab elsewhere, the last tab, and any with an older zellij"
 echo '// mine' >"$PROJ_HOME/zeta/zellij.kdl"
 [ "$(proj session zeta --print-layout)" = "// mine" ] || fail "project zellij.kdl ignored"
 rm "$PROJ_HOME/zeta/zellij.kdl"
@@ -226,7 +289,7 @@ says 'gets a tab for app3' proj add-repo app -p zeta -n app3 -b zeta-three --no-
 says Resurrected proj session zeta -d || fail "saved session not resurrected"
 log_has "new-tab --name app3" || fail "resurrect did not add the new worktree's tab"
 log_has "new-tab --name app " && fail "resurrect duplicated a tab"
-ok "add-repo opens a tab in a running session, or on resurrection; rm-repo leaves tabs alone"
+ok "add-repo opens a tab in a running session, or on resurrection"
 
 # Run as a user would, on a terminal: attach outside zellij, switch inside it.
 : >"$ZJ_LOG"
@@ -312,13 +375,17 @@ merge_into tau develop
 echo dirt >>"$TW/tau"
 expect_fail proj done app -p tau
 git -C "$TW" checkout -q -- tau
-says "deleted tau on origin" proj done app -p tau || fail "done on a merged branch"
+proj session tau -d >/dev/null 2>&1
+out=$(proj done app -p tau 2>&1) || fail "done on a merged branch: $out"
+grep -qF "deleted tau on origin" <<<"$out" || fail "done did not delete the remote branch: $out"
+grep -qF "closed tab app in zellij session tau" <<<"$out" || fail "done did not close the tab: $out"
+grep -q "^tau$TAB" "$ZJ_STATE.tabs.tau" && ! grep -q "^app$TAB" "$ZJ_STATE.tabs.tau" || fail "tabs after done: $(cat "$ZJ_STATE.tabs.tau")"
 [ ! -e "$TW" ] || fail "done kept the worktree"
 ! on_remote tau || fail "done kept the remote branch"
 git -C "$REPOS_HOME/app" rev-parse -q --verify refs/heads/tau >/dev/null || fail "done deleted the local branch"
 ! grep -q 'name: app' "$PROJ_HOME/tau/README.md" || fail "done left the frontmatter entry"
 git -C "$PROJ_HOME" log -1 --format=%s | grep -q 'proj: tau: done app' || fail "done not committed"
-ok "done deletes a merged branch's remote branch and removes its worktree"
+ok "done deletes a merged branch's remote branch, removes its worktree and closes its tab"
 
 # Commits pushed to the remote branch after the merge are not deleted with it.
 feature upsilon

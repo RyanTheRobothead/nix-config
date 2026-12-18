@@ -284,6 +284,26 @@ pane size=2 borderless=true {
 SESSION_ENV = ("ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID")
 
 
+SHELLS = {"sh", "bash", "zsh", "fish", "nu", "dash", "ksh", "mksh", "tcsh", "csh", "xonsh", "elvish"}
+
+
+def _pane_command(pane: dict) -> str | None:
+    cmd = pane.get("pane_command") or pane.get("terminal_command")
+    return cmd if isinstance(cmd, str) and cmd.strip() else None
+
+
+def _idle(pane: dict) -> bool:
+    """A pane whose loss loses nothing: exited, or a shell at its prompt."""
+    if pane.get("exited"):
+        return True
+    cmd = _pane_command(pane)
+    if cmd is None:
+        return False
+    exe = os.path.basename(cmd.split()[0]).lstrip("-")
+    login_shell = os.path.basename(os.environ.get("SHELL", ""))
+    return exe in SHELLS or (bool(login_shell) and exe == login_shell)
+
+
 def kdl_str(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -345,6 +365,62 @@ class Zellij:
     def tabs(self, name: str) -> list[str]:
         r = self._run("--session", name, "action", "query-tab-names")
         return r.stdout.splitlines() if r.returncode == 0 else []
+
+    def _list(self, name: str, what: str) -> list[dict] | None:
+        """`list-tabs` or `list-panes` as JSON; None if this zellij can't."""
+        r = self._run("--session", name, "action", what, "--all", "--json")
+        if r.returncode != 0:
+            return None
+        try:
+            data = json.loads(r.stdout)
+        except ValueError:
+            return None
+        if not isinstance(data, list) or not all(isinstance(d, dict) for d in data):
+            return None
+        return data
+
+    def worktree_tab(self, name: str, tab: str, wt: Path) -> tuple[int | None, str]:
+        """The tab to close for worktree wt, while it still exists (pane cwds in a
+        removed directory read "(deleted)"): (tab id, "") if it can be closed without
+        losing anything, else (None, why not; "" when there is no such tab)."""
+        tabs, panes = self._list(name, "list-tabs"), self._list(name, "list-panes")
+        if tabs is None or panes is None:
+            return None, f"it may still have a tab in {tab}; close it yourself"
+        roots = {str(wt), str(wt.resolve())}
+
+        def inside(cwd: object) -> bool:
+            return isinstance(cwd, str) and any(cwd == r or cwd.startswith(r + "/") for r in roots)
+
+        terminals: dict[object, list[dict]] = {}
+        for pane in panes:
+            if not pane.get("is_plugin"):
+                terminals.setdefault(pane.get("tab_id"), []).append(pane)
+        named = [t for t in tabs if t.get("name") == tab]
+        # A tab of the same name elsewhere (the project tab, when the slug is the
+        # worktree's name) is not the worktree's.
+        mine = [t for t in named if all(inside(p.get("pane_cwd")) for p in terminals.get(t.get("tab_id"), []))]
+        if not mine:
+            return None, f"a tab named {tab} is outside the worktree; left it open" if named else ""
+        if len(mine) > 1:
+            return None, f"{len(mine)} tabs are named {tab}; close them yourself"
+        tab_id, own = mine[0].get("tab_id"), terminals.get(mine[0].get("tab_id"), [])
+        if not isinstance(tab_id, int):
+            return None, f"it may still have a tab in {tab}; close it yourself"
+        if self.current() == name and any(str(p.get("id")) == os.environ.get("ZELLIJ_PANE_ID") for p in own):
+            return None, f"tab {tab} is the one proj is running in; close it yourself"
+        busy = sorted({_pane_command(p) or "an unknown command" for p in own if not _idle(p)})
+        if busy:
+            return None, f"tab {tab} is still running {', '.join(busy)}; close it yourself"
+        if len(tabs) == 1:
+            return None, f"tab {tab} is the session's only tab; close it yourself"
+        return tab_id, ""
+
+    def close_tab(self, name: str, tab_id: int) -> bool:
+        """Close a tab by id; close-tab-by-id succeeds for an unknown id, so check."""
+        if not self.action(name, "close-tab-by-id", str(tab_id)):
+            return False
+        tabs = self._list(name, "list-tabs")
+        return tabs is not None and all(t.get("tab_id") != tab_id for t in tabs)
 
     # which are proj's ---------------------------------------------------
 
@@ -872,8 +948,13 @@ def cmd_add_repo(ws: Workspace, args) -> None:
 
 def _remove_repo(ws: Workspace, p: Project, name: str, force: bool, verb: str) -> None:
     entry = p.entry(name)
-    if entry is None and not p.worktree_path(name).exists():
+    wt = p.worktree_path(name)
+    if entry is None and not wt.exists():
         raise ProjError(f"{p.slug} has no repo named {name}")
+    z = ws.zellij
+    live = z.mine(p.session, p.path) == "live"
+    # Decided while the worktree exists; closed only once it's gone.
+    tab_id, why = z.worktree_tab(p.session, name, wt) if live else (None, "")
     ws.remove_worktree(p, name, force)
     if entry is not None:
         p.repos.remove(entry)
@@ -881,8 +962,13 @@ def _remove_repo(ws: Workspace, p: Project, name: str, force: bool, verb: str) -
     changed = p.write_generated()
     ws.commit([p.readme, *changed], f"proj: {p.slug}: {verb} {name}")
     info(f"{p.slug}: removed worktree {name} (its branch is kept)")
-    if ws.zellij.mine(p.session, p.path) == "live":
-        info(f"{p.slug}: zellij session {p.session} may still have a tab in {name}; close it yourself")
+    if tab_id is not None:
+        if z.close_tab(p.session, tab_id):
+            info(f"{p.slug}: closed tab {name} in zellij session {p.session}")
+        else:
+            warn(f"zellij session {p.session}: could not close tab {name}; close it yourself")
+    elif why:
+        info(f"{p.slug}: zellij session {p.session}: {why}")
 
 
 def cmd_rm_repo(ws: Workspace, args) -> None:

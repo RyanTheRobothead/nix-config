@@ -79,7 +79,8 @@ let
   + lib.optionalString cfg.zellij.enable ''
     - Each project may have a zellij session named after its slug: the user's terminals.
       Never run `proj session`, or attach to, switch to, send actions to, kill or delete
-      any zellij session. (`proj add-repo` opening a tab in a running one is expected.)
+      any zellij session. (`proj add-repo` opening a tab in a running one, and `proj done` or
+      `proj rm-repo` closing the removed worktree's idle tab, are expected.)
   ''
   + lib.optionalString cfg.agentInstructions.workflow ''
 
@@ -216,7 +217,8 @@ in
           (or switches to it from inside zellij), starting it with a tab for the project and
           one per worktree, or with the project's own zellij.kdl. Only sessions proj started
           (recorded in ~/.local/state/proj/zellij.json) are managed: add-repo opens a tab in
-          one, mv renames it, archive deletes a saved (exited) one; running sessions are never
+          one, done and rm-repo close the worktree's tab when only idle shells are in it,
+          mv renames it, archive deletes a saved (exited) one; running sessions are never
           killed. zellij itself comes from PATH.
         '';
       };
