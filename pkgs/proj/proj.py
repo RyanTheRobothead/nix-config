@@ -310,34 +310,54 @@ def _in_dir(path: object, roots: set[str]) -> bool:
     )
 
 
-def _procs_in(roots: set[str]) -> list[list[str]] | None:
-    """The command lines of processes whose cwd is inside roots, other than bare
-    shells and proj's own ancestors (whatever runs proj). zellij reports only a
-    pane's foreground process, so this is what finds background and stopped jobs.
-    None where there is no /proc to look in."""
+def _pane_procs(session: str, panes: set[str]) -> tuple[list[list[str]], set[str]] | None:
+    """What runs in these panes of a zellij session, from /proc: zellij reports only
+    a pane's foreground process, and closing the tab kills its background and stopped
+    jobs too. A pane's processes carry ZELLIJ_SESSION_NAME and ZELLIJ_PANE_ID in their
+    environment; their descendants count as well (a job that cleared its environment,
+    or sudo, whose environment can't be read). Returns the command lines of those that
+    aren't bare shells or proj's own ancestors, and the pane ids seen; None where
+    there is no /proc."""
     proc = Path("/proc")
-    if not (proc / "self" / "cwd").exists():
+    if not (proc / "self").exists():
         return None
-    mine, pid = set(), os.getpid()
-    while pid > 1 and pid not in mine:
-        mine.add(pid)
-        try:
-            pid = int((proc / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
-            break
-    found = []
+    session_var = f"ZELLIJ_SESSION_NAME={session}".encode()
+    table: dict[int, tuple[int, list[str], str | None]] = {}  # pid: (ppid, argv, its pane)
     for d in proc.iterdir():
-        if not d.name.isdigit() or int(d.name) in mine:
+        if not d.name.isdigit():
             continue
         try:
-            if not _in_dir(os.readlink(d / "cwd"), roots):
-                continue
+            ppid = int((d / "stat").read_text().rsplit(")", 1)[1].split()[1])
             argv = [a.decode(errors="replace") for a in (d / "cmdline").read_bytes().split(b"\0") if a]
-        except OSError:
+        except (OSError, ValueError, IndexError):
             continue
-        if argv and not _bare_shell(argv):
-            found.append(argv)
-    return found
+        pane = None
+        try:
+            env = (d / "environ").read_bytes().split(b"\0")
+            if session_var in env:
+                pane = next((e[15:].decode() for e in env if e.startswith(b"ZELLIJ_PANE_ID=")), None)
+        except OSError:
+            pass
+        table[int(d.name)] = (ppid, argv, pane if pane in panes else None)
+    mine, pid = set(), os.getpid()
+    while pid in table and pid not in mine:
+        mine.add(pid)
+        pid = table[pid][0]
+    in_pane: dict[int, bool] = {}
+
+    def started_in_pane(pid: int) -> bool:
+        chain = []
+        while pid in table and pid not in in_pane and table[pid][2] is None:
+            chain.append(pid)
+            pid = table[pid][0]
+        found = in_pane.get(pid, pid in table and table[pid][2] is not None)
+        for c in chain:
+            in_pane[c] = found
+        return found
+
+    busy = [argv for pid, (_, argv, _) in table.items()
+            if argv and pid not in mine and not _bare_shell(argv) and started_in_pane(pid)]
+    return busy, {pane for _, _, pane in table.values() if pane is not None}
 
 
 @dataclass
@@ -370,7 +390,7 @@ class Zellij:
         self._snap: dict[str, str] | None = None
         self._registry: dict | None = None
 
-    def _run(self, *args: str, detach_env: bool = False) -> subprocess.CompletedProcess:
+    def _run(self, *args: str, detach_env: bool = False, timeout: float | None = None) -> subprocess.CompletedProcess:
         env = None
         if detach_env:
             # A server started from inside a session must not think it is nested.
@@ -378,7 +398,9 @@ class Zellij:
         if args[:1] != ("list-sessions",):
             self._snap = None
         try:
-            return subprocess.run(["zellij", *args], capture_output=True, text=True, env=env)
+            return subprocess.run(["zellij", *args], capture_output=True, text=True, env=env, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(["zellij", *args], 124, "", f"no answer in {timeout:g}s")
         except OSError as e:
             return subprocess.CompletedProcess(["zellij", *args], 127, "", str(e))
 
@@ -414,7 +436,7 @@ class Zellij:
 
     def _list(self, name: str, what: str) -> list[dict] | None:
         """`list-tabs` or `list-panes` as JSON; None if this zellij can't."""
-        r = self._run("--session", name, "action", what, "--all", "--json")
+        r = self._run("--session", name, "action", what, "--all", "--json", timeout=10)
         if r.returncode != 0:
             return None
         try:
@@ -428,12 +450,12 @@ class Zellij:
     def worktree_tab(self, name: str, tab: str, wt: Path) -> TabPlan:
         """Whether worktree wt's tab can be closed without losing anything: the
         one tab named after it whose terminals are all inside it, all idle shells
-        or exited, with no other process running in the worktree, not the tab proj
-        runs in and not the session's last. Asked before the worktree is removed
+        or exited, with no jobs running in them, not the tab proj runs in and not
+        the session's last. Asked before the worktree is removed
         and again after, when it must give the same tab and panes."""
         tabs, panes = self._list(name, "list-tabs"), self._list(name, "list-panes")
         if tabs is None or panes is None:
-            return TabPlan(why=f"it may still have a tab in {tab}; close it yourself")
+            return TabPlan(why=f"tab {tab} may still be open; close it yourself")
         roots = {str(wt), str(wt.resolve())}
         terminals: dict[object, list[dict]] = {}
         for pane in panes:
@@ -444,12 +466,12 @@ class Zellij:
         # worktree's name) is not the worktree's.
         mine = [t for t in named if all(_in_dir(p.get("pane_cwd"), roots) for p in terminals.get(t.get("tab_id"), []))]
         if not mine:
-            return TabPlan(why=f"a tab named {tab} is outside the worktree; left it open" if named else "")
+            return TabPlan(why=f"tab {tab} has a pane outside the worktree; left it open" if named else "")
         if len(mine) > 1:
-            return TabPlan(why=f"{len(mine)} tabs are named {tab}; close them yourself")
+            return TabPlan(why=f"{len(mine)} tabs named {tab} look like the worktree's; left them open")
         tab_id, own = mine[0].get("tab_id"), terminals.get(mine[0].get("tab_id"), [])
         if not isinstance(tab_id, int):
-            return TabPlan(why=f"it may still have a tab in {tab}; close it yourself")
+            return TabPlan(why=f"tab {tab} may still be open; close it yourself")
         if self.current() == name and any(str(p.get("id")) == os.environ.get("ZELLIJ_PANE_ID") for p in own):
             return TabPlan(why=f"tab {tab} is the one proj is running in; close it yourself")
         busy = set()
@@ -460,12 +482,15 @@ class Zellij:
                 busy.add(_show(argv) if argv else "an unknown command")
         if busy:
             return TabPlan(why=f"tab {tab} is still running {', '.join(sorted(busy))}; close it yourself")
-        procs = _procs_in(roots)
-        if procs is None:
-            return TabPlan(why=f"can't tell what runs in {tab}, so its tab is left open; close it yourself")
-        if procs:
-            shown = ", ".join(sorted({_show(a) for a in procs}))
-            return TabPlan(why=f"tab {tab} is left open: {shown} still running in the worktree; close it yourself")
+        live_panes = {str(p.get("id")) for p in own if not p.get("exited")}
+        scan = _pane_procs(name, live_panes) if live_panes else ([], set())
+        if scan is None or not live_panes <= scan[1]:
+            # Without /proc, in another pid namespace, or after a rename (the panes
+            # keep the old session name), a pane's processes can't be seen.
+            return TabPlan(why=f"can't see what runs in tab {tab}, so it's left open; close it yourself")
+        if scan[0]:
+            shown = ", ".join(sorted({_show(a) for a in scan[0]}))
+            return TabPlan(why=f"tab {tab} is left open: {shown} still running in it; close it yourself")
         if len(tabs) == 1:
             return TabPlan(why=f"tab {tab} is the session's only tab; close it yourself")
         return TabPlan(tab_id, frozenset(str(p.get("id")) for p in own))
@@ -473,7 +498,7 @@ class Zellij:
     def close_tab(self, name: str, tab_id: int) -> bool | None:
         """Close a tab by id: whether it's gone, None if that can't be told.
         close-tab-by-id succeeds for an unknown id, hence the check."""
-        if self._run("--session", name, "action", "close-tab-by-id", str(tab_id)).returncode != 0:
+        if self._run("--session", name, "action", "close-tab-by-id", str(tab_id), timeout=10).returncode != 0:
             return False
         tabs = self._list(name, "list-tabs")
         return None if tabs is None else all(t.get("tab_id") != tab_id for t in tabs)

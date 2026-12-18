@@ -153,10 +153,10 @@ project and one per worktree, then attaches (or switches, from inside zellij). O
 proj started are managed; they are recorded with their project's path in
 `~/.local/state/proj/zellij.json`, so a hand-made session that shares a slug is never renamed,
 deleted or given tabs. add-repo opens a tab in a running session (a saved one gets it when
-resurrected), done and rm-repo close the worktree's tab when it holds only idle shells and no
-other process runs in the worktree (never the tab proj runs in or the session's last; checked
-again after removal), mv renames it (a saved one is rebuilt, its paths being stale), archive
-deletes a saved one; live sessions are never killed. Agents must not drive these sessions: they are the
+resurrected), done and rm-repo close the worktree's tab when it holds only idle shells with
+no jobs (found in /proc by the panes' ZELLIJ_PANE_ID; never the tab proj runs in or the
+session's last; checked again after removal), mv renames it (a saved one is rebuilt, its paths
+being stale), archive deletes a saved one; live sessions are never killed. Agents must not drive these sessions: they are the
 user's terminals.
 
 `nix build .#projTool` runs `pkgs/proj/test.sh` against throwaway repos, with a fake `zellij`

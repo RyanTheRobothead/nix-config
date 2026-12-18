@@ -4,7 +4,8 @@ set -euo pipefail
 
 PROJ_BIN=$1
 T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
+# Also stops the stand-ins for pane shells that the fake zellij starts.
+trap '[ ! -f "$T/zellij.state.pids" ] || xargs -r kill <"$T/zellij.state.pids" 2>/dev/null || true; rm -rf "$T"' EXIT
 
 export HOME=$T/home GIT_CONFIG_NOSYSTEM=1
 export PROJ_HOME=$T/home/projects REPOS_HOME=$T/home/repos
@@ -19,16 +20,19 @@ git config --global push.autoSetupRemote true
 # arguments and keeps "<name> <live|exited>" lines in $ZJ_STATE; zjfake.py keeps
 # each session's tabs and their terminal panes as JSON in $ZJ_STATE.tabs.<name>,
 # with real zellij's quirks: a new tab takes the highest open id + 1 (so a closed
-# newest tab's id comes back), pane and plugin ids overlap, a removed cwd reads
-# "<path> (deleted)", terminal pane ids are never reused, and a tab made with no cwd has no panes yet (zellij makes
-# them lazily). `zjfake.py edit` lets tests change a tab; ZJ_NO_LIST=1 makes it a
-# zellij without list-tabs/list-panes; ZJ_CLOSE_NOOP=1 makes close-tab-by-id do
-# nothing (and still succeed).
+# newest tab's id comes back), pane and plugin ids overlap, terminal pane ids are
+# never reused, and a removed cwd reads "<path> (deleted)". Each terminal pane has
+# a real process standing in for its shell: argv just "zsh", with the pane's
+# ZELLIJ_SESSION_NAME and ZELLIJ_PANE_ID, killed when its tab closes. A tab with no
+# cwd has no panes, as zellij's tabs opened while no client is attached have none.
+# `zjfake.py edit` lets tests change a tab; ZJ_NO_LIST=1 makes it a zellij without
+# list-tabs/list-panes, ZJ_BAD_JSON=1 one that answers them with junk, and
+# ZJ_CLOSE_NOOP=1 makes close-tab-by-id do nothing (and still succeed).
 unset ZELLIJ ZELLIJ_SESSION_NAME ZELLIJ_PANE_ID
 export ZJ_LOG=$T/zellij.log ZJ_STATE=$T/zellij.state XDG_CACHE_HOME=$T/cache XDG_STATE_HOME=$T/state
 mkdir -p "$T/bin" && : >"$ZJ_STATE" && : >"$ZJ_LOG" && export PATH=$T/bin:$PATH
 cat >"$T/bin/zjfake.py" <<'EOF'
-import json, os, sys
+import json, os, signal, subprocess, sys
 from pathlib import Path
 
 cmd, sess, *rest = sys.argv[1:]
@@ -37,17 +41,34 @@ tabs = json.loads(f.read_text()) if f.exists() else []
 ZSH = "/run/current-system/sw/bin/zsh"
 
 
-def new_pane_id():  # terminal pane ids are never reused
+def new_pane(cwd, cmd=ZSH):  # terminal pane ids are never reused
     c = Path(f"{f}.panes")
     n = int(c.read_text()) if c.exists() else 0
     c.write_text(str(n + 1))
-    return n
+    fifo = Path(os.environ["ZJ_STATE"] + ".fifo")
+    if not fifo.exists():
+        os.mkfifo(fifo)
+    # A bash reading commands from a FIFO it also holds open for writing waits
+    # forever. (Not cat: coreutils may be one binary that goes by argv[0].)
+    shell = subprocess.Popen(["bash", "-c", 'exec -a zsh bash 0<>"$0"', str(fifo)], start_new_session=True,
+                             env={**os.environ, "ZELLIJ_SESSION_NAME": sess, "ZELLIJ_PANE_ID": str(n)},
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with open(os.environ["ZJ_STATE"] + ".pids", "a") as pids:
+        pids.write(f"{shell.pid}\n")
+    return {"id": n, "cwd": cwd, "cmd": cmd, "exited": False, "pid": shell.pid}
+
+
+def kill(panes):
+    for p in panes:
+        try:
+            os.kill(p["pid"], signal.SIGTERM)
+        except OSError:
+            pass
 
 
 def add(name, cwd):
     tid = max((t["id"] for t in tabs), default=-1) + 1
-    pid = new_pane_id()
-    tabs.append({"id": tid, "name": name, "panes": [{"id": pid, "cwd": cwd, "cmd": ZSH, "exited": False}] if cwd else []})
+    tabs.append({"id": tid, "name": name, "panes": [new_pane(cwd)] if cwd else []})
     return tid
 
 
@@ -63,6 +84,8 @@ elif cmd == "query-tab-names":
 elif cmd in ("list-tabs", "list-panes"):
     if os.environ.get("ZJ_NO_LIST") or "--all" not in rest or "--json" not in rest:
         sys.exit(f"unrecognized subcommand '{cmd}'")
+    if os.environ.get("ZJ_BAD_JSON"):
+        sys.exit(print("Error: not JSON"))
     out = []
     for pos, t in enumerate(tabs):
         if cmd == "list-tabs":
@@ -76,15 +99,19 @@ elif cmd in ("list-tabs", "list-panes"):
     print(json.dumps(out))
 elif cmd == "close-tab-by-id":
     if not os.environ.get("ZJ_CLOSE_NOOP"):
+        kill(p for t in tabs if t["id"] == int(rest[0]) for p in t["panes"])
         tabs = [t for t in tabs if t["id"] != int(rest[0])]
-elif cmd == "edit":  # edit <session> <tab> [cmd=..] [cwd=..] [exited=1] [add=<cmd>] [panes=none] [only=1]
+elif cmd == "edit":  # edit <session> <tab> [cmd=..] [cwd=..] [exited=1] [add=<cmd>] [panes=none] [only=1] [gone=1]
     t = next(t for t in tabs if t["name"] == rest[0])
     for kv in rest[1:]:
         k, v = kv.split("=", 1)
         if k == "panes":
+            kill(t["panes"])
             t["panes"] = []
         elif k == "add":
-            t["panes"].append({**t["panes"][0], "id": new_pane_id(), "cmd": v})
+            t["panes"].append(new_pane(t["panes"][0]["cwd"], v))
+        elif k == "gone":  # its shell's process can't be seen (as from another pid namespace)
+            kill(t["panes"][:1])
         elif k == "only":
             tabs = [t]
         else:
@@ -320,22 +347,28 @@ wt_add script && zj edit zeta script "cmd=/run/current-system/sw/bin/bash ./run.
 busy script 'still running bash ./run.sh'
 wt_add split && zj edit zeta split "add=cargo watch"
 busy split 'still running cargo watch'
+# A job started in the tab, as zellij's environment marks it, wherever its cwd.
 wt_add bg
-(cd "$PROJ_HOME/zeta/repos/bg" && exec sleep 300 </dev/null >/dev/null 2>&1) &
-BG=$!
-trap 'kill "$BG" 2>/dev/null || true; rm -rf "$T"' EXIT
-busy bg 'sleep 300 still running in the worktree'
-kill "$BG"
+(cd "$T" && ZELLIJ_SESSION_NAME=zeta ZELLIJ_PANE_ID=$(zj pane-id zeta bg) exec sleep 300 </dev/null >/dev/null 2>&1) &
+echo $! >>"$ZJ_STATE.pids"
+busy bg 'tab bg is left open: sleep 300 still running in it; close it yourself'
+wt_add blind && zj edit zeta blind gone=1
+busy blind "can't see what runs in tab blind, so it's left open"
 wt_add own
 ZELLIJ=0 ZELLIJ_SESSION_NAME=zeta ZELLIJ_PANE_ID=$(zj pane-id zeta own) busy own 'the one proj is running in'
 wt_add moved && zj edit zeta moved "cwd=$T"
-busy moved 'a tab named moved is outside the worktree; left it open'
+busy moved 'tab moved has a pane outside the worktree; left it open'
 wt_add old
-ZJ_NO_LIST=1 busy old 'it may still have a tab in old'
+ZJ_NO_LIST=1 busy old 'tab old may still be open; close it yourself'
+wt_add junk
+ZJ_BAD_JSON=1 busy junk 'tab junk may still be open'
+wt_add twins
+zellij --session zeta action new-tab --name twins --cwd "$PROJ_HOME/zeta/repos/twins" >/dev/null
+busy twins "2 tabs named twins look like the worktree's; left them open"
 wt_add solo && cp "$ZT" "$T/tabs.saved" && zj edit zeta solo only=1
 busy solo "tab solo is the session's only tab"
 cp "$T/tabs.saved" "$ZT"
-ok "rm-repo leaves open a busy tab, one with jobs in the worktree, its own, one elsewhere, the last, and any with an older zellij"
+ok "rm-repo leaves open a busy tab, one with jobs, one it can't see into, its own, one elsewhere, twins, the last, and any with an older zellij"
 
 # Between judging the tab and closing it, the worktree's removal is committed:
 # a hook there stands in for whatever happens meanwhile.
@@ -367,6 +400,8 @@ rm "$PROJ_HOME/zeta/zellij.kdl"
 sed -i 's/^zeta live$/zeta exited/' "$ZJ_STATE"
 : >"$ZJ_LOG"
 says 'gets a tab for app3' proj add-repo app -p zeta -n app3 -b zeta-three --no-fetch || fail "add-repo to a saved session"
+proj add-repo app -p zeta -n gone -b zeta-gone --no-fetch >/dev/null 2>&1 && proj rm-repo gone -p zeta >/dev/null 2>&1
+log_has list-panes && fail "rm-repo looked into a saved session"
 says Resurrected proj session zeta -d || fail "saved session not resurrected"
 log_has "new-tab --name app3" || fail "resurrect did not add the new worktree's tab"
 log_has "new-tab --name app " && fail "resurrect duplicated a tab"
@@ -402,6 +437,8 @@ proj ls | grep -q '^  mu' || fail "ls marks a session proj doesn't own"
 : >"$ZJ_LOG"
 proj add-repo app -p mu -n app4 -b mu-four --no-fetch >/dev/null 2>&1
 log_has new-tab && fail "add-repo opened a tab in a session proj doesn't own"
+proj rm-repo app4 -p mu >/dev/null 2>&1
+log_has list-panes && fail "rm-repo looked into a session proj doesn't own"
 sed -i 's/^mu live$/mu exited/' "$ZJ_STATE"
 proj archive mu >/dev/null 2>&1
 grep -q "^mu exited$" "$ZJ_STATE" || fail "archive deleted a session proj doesn't own"
