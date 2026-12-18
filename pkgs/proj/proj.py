@@ -287,21 +287,67 @@ SESSION_ENV = ("ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID")
 SHELLS = {"sh", "bash", "zsh", "fish", "nu", "dash", "ksh", "mksh", "tcsh", "csh", "xonsh", "elvish"}
 
 
-def _pane_command(pane: dict) -> str | None:
-    cmd = pane.get("pane_command") or pane.get("terminal_command")
-    return cmd if isinstance(cmd, str) and cmd.strip() else None
-
-
-def _idle(pane: dict) -> bool:
-    """A pane whose loss loses nothing: exited, or a shell at its prompt."""
-    if pane.get("exited"):
-        return True
-    cmd = _pane_command(pane)
-    if cmd is None:
+def _bare_shell(argv: list[str]) -> bool:
+    """A shell at its prompt: argv[0] is a shell and the rest are only flags, so
+    not `bash ./run.sh` or `zsh -c "make watch"`."""
+    if not argv or "-c" in argv[1:]:
         return False
-    exe = os.path.basename(cmd.split()[0]).lstrip("-")
-    login_shell = os.path.basename(os.environ.get("SHELL", ""))
-    return exe in SHELLS or (bool(login_shell) and exe == login_shell)
+    exe = os.path.basename(argv[0]).lstrip("-")
+    login = os.path.basename(os.environ.get("SHELL", ""))
+    return (exe in SHELLS or (bool(login) and exe == login)) and all(a.startswith("-") for a in argv[1:])
+
+
+def _show(argv: list[str]) -> str:
+    s = " ".join([os.path.basename(argv[0]), *argv[1:]])
+    return s if len(s) <= 40 else s[:39] + "…"
+
+
+def _in_dir(path: object, roots: set[str]) -> bool:
+    """Whether path is inside one of roots, also once they are deleted (Linux
+    shows a removed cwd as "<path> (deleted)")."""
+    return isinstance(path, str) and any(
+        path in (r, r + " (deleted)") or path.startswith(r + "/") for r in roots
+    )
+
+
+def _procs_in(roots: set[str]) -> list[list[str]] | None:
+    """The command lines of processes whose cwd is inside roots, other than bare
+    shells and proj's own ancestors (whatever runs proj). zellij reports only a
+    pane's foreground process, so this is what finds background and stopped jobs.
+    None where there is no /proc to look in."""
+    proc = Path("/proc")
+    if not (proc / "self" / "cwd").exists():
+        return None
+    mine, pid = set(), os.getpid()
+    while pid > 1 and pid not in mine:
+        mine.add(pid)
+        try:
+            pid = int((proc / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    found = []
+    for d in proc.iterdir():
+        if not d.name.isdigit() or int(d.name) in mine:
+            continue
+        try:
+            if not _in_dir(os.readlink(d / "cwd"), roots):
+                continue
+            argv = [a.decode(errors="replace") for a in (d / "cmdline").read_bytes().split(b"\0") if a]
+        except OSError:
+            continue
+        if argv and not _bare_shell(argv):
+            found.append(argv)
+    return found
+
+
+@dataclass
+class TabPlan:
+    """What to do about a removed worktree's tab: close tab_id, whose terminal
+    panes are panes, or (tab_id None) say why not, if anything."""
+
+    tab_id: int | None = None
+    panes: frozenset = frozenset()
+    why: str = ""
 
 
 def kdl_str(s: str) -> str:
@@ -379,18 +425,16 @@ class Zellij:
             return None
         return data
 
-    def worktree_tab(self, name: str, tab: str, wt: Path) -> tuple[int | None, str]:
-        """The tab to close for worktree wt, while it still exists (pane cwds in a
-        removed directory read "(deleted)"): (tab id, "") if it can be closed without
-        losing anything, else (None, why not; "" when there is no such tab)."""
+    def worktree_tab(self, name: str, tab: str, wt: Path) -> TabPlan:
+        """Whether worktree wt's tab can be closed without losing anything: the
+        one tab named after it whose terminals are all inside it, all idle shells
+        or exited, with no other process running in the worktree, not the tab proj
+        runs in and not the session's last. Asked before the worktree is removed
+        and again after, when it must give the same tab and panes."""
         tabs, panes = self._list(name, "list-tabs"), self._list(name, "list-panes")
         if tabs is None or panes is None:
-            return None, f"it may still have a tab in {tab}; close it yourself"
+            return TabPlan(why=f"it may still have a tab in {tab}; close it yourself")
         roots = {str(wt), str(wt.resolve())}
-
-        def inside(cwd: object) -> bool:
-            return isinstance(cwd, str) and any(cwd == r or cwd.startswith(r + "/") for r in roots)
-
         terminals: dict[object, list[dict]] = {}
         for pane in panes:
             if not pane.get("is_plugin"):
@@ -398,29 +442,41 @@ class Zellij:
         named = [t for t in tabs if t.get("name") == tab]
         # A tab of the same name elsewhere (the project tab, when the slug is the
         # worktree's name) is not the worktree's.
-        mine = [t for t in named if all(inside(p.get("pane_cwd")) for p in terminals.get(t.get("tab_id"), []))]
+        mine = [t for t in named if all(_in_dir(p.get("pane_cwd"), roots) for p in terminals.get(t.get("tab_id"), []))]
         if not mine:
-            return None, f"a tab named {tab} is outside the worktree; left it open" if named else ""
+            return TabPlan(why=f"a tab named {tab} is outside the worktree; left it open" if named else "")
         if len(mine) > 1:
-            return None, f"{len(mine)} tabs are named {tab}; close them yourself"
+            return TabPlan(why=f"{len(mine)} tabs are named {tab}; close them yourself")
         tab_id, own = mine[0].get("tab_id"), terminals.get(mine[0].get("tab_id"), [])
         if not isinstance(tab_id, int):
-            return None, f"it may still have a tab in {tab}; close it yourself"
+            return TabPlan(why=f"it may still have a tab in {tab}; close it yourself")
         if self.current() == name and any(str(p.get("id")) == os.environ.get("ZELLIJ_PANE_ID") for p in own):
-            return None, f"tab {tab} is the one proj is running in; close it yourself"
-        busy = sorted({_pane_command(p) or "an unknown command" for p in own if not _idle(p)})
+            return TabPlan(why=f"tab {tab} is the one proj is running in; close it yourself")
+        busy = set()
+        for p in own:
+            cmd = p.get("pane_command")
+            argv = cmd.split() if isinstance(cmd, str) else []
+            if not p.get("exited") and not _bare_shell(argv):
+                busy.add(_show(argv) if argv else "an unknown command")
         if busy:
-            return None, f"tab {tab} is still running {', '.join(busy)}; close it yourself"
+            return TabPlan(why=f"tab {tab} is still running {', '.join(sorted(busy))}; close it yourself")
+        procs = _procs_in(roots)
+        if procs is None:
+            return TabPlan(why=f"can't tell what runs in {tab}, so its tab is left open; close it yourself")
+        if procs:
+            shown = ", ".join(sorted({_show(a) for a in procs}))
+            return TabPlan(why=f"tab {tab} is left open: {shown} still running in the worktree; close it yourself")
         if len(tabs) == 1:
-            return None, f"tab {tab} is the session's only tab; close it yourself"
-        return tab_id, ""
+            return TabPlan(why=f"tab {tab} is the session's only tab; close it yourself")
+        return TabPlan(tab_id, frozenset(str(p.get("id")) for p in own))
 
-    def close_tab(self, name: str, tab_id: int) -> bool:
-        """Close a tab by id; close-tab-by-id succeeds for an unknown id, so check."""
-        if not self.action(name, "close-tab-by-id", str(tab_id)):
+    def close_tab(self, name: str, tab_id: int) -> bool | None:
+        """Close a tab by id: whether it's gone, None if that can't be told.
+        close-tab-by-id succeeds for an unknown id, hence the check."""
+        if self._run("--session", name, "action", "close-tab-by-id", str(tab_id)).returncode != 0:
             return False
         tabs = self._list(name, "list-tabs")
-        return tabs is not None and all(t.get("tab_id") != tab_id for t in tabs)
+        return None if tabs is None else all(t.get("tab_id") != tab_id for t in tabs)
 
     # which are proj's ---------------------------------------------------
 
@@ -953,8 +1009,9 @@ def _remove_repo(ws: Workspace, p: Project, name: str, force: bool, verb: str) -
         raise ProjError(f"{p.slug} has no repo named {name}")
     z = ws.zellij
     live = z.mine(p.session, p.path) == "live"
-    # Decided while the worktree exists; closed only once it's gone.
-    tab_id, why = z.worktree_tab(p.session, name, wt) if live else (None, "")
+    # The tab is judged while the worktree exists, and again once it's gone: in
+    # between, a command can start in it, or it can close and its id be reused.
+    before = z.worktree_tab(p.session, name, wt) if live else TabPlan()
     ws.remove_worktree(p, name, force)
     if entry is not None:
         p.repos.remove(entry)
@@ -962,13 +1019,21 @@ def _remove_repo(ws: Workspace, p: Project, name: str, force: bool, verb: str) -
     changed = p.write_generated()
     ws.commit([p.readme, *changed], f"proj: {p.slug}: {verb} {name}")
     info(f"{p.slug}: removed worktree {name} (its branch is kept)")
-    if tab_id is not None:
-        if z.close_tab(p.session, tab_id):
+    plan = before
+    if before.tab_id is not None:
+        plan = z.worktree_tab(p.session, name, wt)
+        if plan.tab_id is not None and (plan.tab_id, plan.panes) != (before.tab_id, before.panes):
+            plan = TabPlan(why=f"tab {name} changed while the worktree was removed; left it open")
+    if plan.tab_id is not None:
+        closed = z.close_tab(p.session, plan.tab_id)
+        if closed:
             info(f"{p.slug}: closed tab {name} in zellij session {p.session}")
+        elif closed is None:
+            info(f"{p.slug}: zellij session {p.session}: asked it to close tab {name}, but couldn't check")
         else:
             warn(f"zellij session {p.session}: could not close tab {name}; close it yourself")
-    elif why:
-        info(f"{p.slug}: zellij session {p.session}: {why}")
+    elif plan.why:
+        info(f"{p.slug}: zellij session {p.session}: {plan.why}")
 
 
 def cmd_rm_repo(ws: Workspace, args) -> None:

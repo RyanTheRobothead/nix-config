@@ -217,8 +217,8 @@ in
           (or switches to it from inside zellij), starting it with a tab for the project and
           one per worktree, or with the project's own zellij.kdl. Only sessions proj started
           (recorded in ~/.local/state/proj/zellij.json) are managed: add-repo opens a tab in
-          one, done and rm-repo close the worktree's tab when only idle shells are in it,
-          mv renames it, archive deletes a saved (exited) one; running sessions are never
+          one, done and rm-repo close the worktree's tab when it holds only idle shells and
+          nothing else runs in the worktree, mv renames it, archive deletes a saved (exited) one; running sessions are never
           killed. zellij itself comes from PATH.
         '';
       };
