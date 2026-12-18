@@ -86,11 +86,9 @@ let
         warden = "/alive";
       };
 
-  # Cerberus's side services, until it is decommissioned in Phase 2. Its
-  # LibreSpeed is stopped (batch 1); Smokeping stays until this host's copy
-  # has been collecting again since the 2026-12-14 outage.
+  # Cerberus until it is decommissioned in Phase 2: its side services
+  # (Smokeping, LibreSpeed) are stopped and run here, so only SWAG is left.
   cerberus = [
-    (http "cerberus" "smokeping" "http://cerberus:8888")
     (check "cerberus" "swag-https" "tcp://cerberus:443" [ "[CONNECTED] == true" ])
   ];
 
