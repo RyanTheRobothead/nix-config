@@ -98,6 +98,22 @@ in
     '';
   };
 
+  # This host resolves names only through MagicDNS (100.100.100.100), so at
+  # boot nothing resolves until tailscaled has connected. The DNS probe's
+  # pre-start check fails until then, and with the default 100 ms restart
+  # delay five failures hit the start limit and the service stays dead: it
+  # did after the 2026-12-14 upgrade reboot, for three days, while the UI
+  # kept serving old graphs. Retry every 30 s for as long as it takes.
+  systemd.services.smokeping = {
+    wants = [ "network-online.target" ];
+    after = [
+      "network-online.target"
+      "tailscaled.service"
+    ];
+    startLimitIntervalSec = 0;
+    serviceConfig.RestartSec = "30s";
+  };
+
   services.nginx.virtualHosts.smokeping.listen = [
     {
       addr = "0.0.0.0";
