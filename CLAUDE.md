@@ -146,8 +146,9 @@ The agent instructions also carry the change workflow
 (`programs.proj.agentInstructions.workflow`): define and write a spec, then implement through
 to a PR with an independent subagent review recorded as a PR comment and green CI, and merge
 (merge commit) only on the user's word, finishing with `proj done`. A change that takes several
-PRs and manual steps can run as a batch: every PR written, reviewed and green up front as a
-draft, then one runbook whose go authorizes exactly its listed merges, in order.
+PRs and manual steps can run as a batch: every PR written and reviewed up front as a draft,
+then one runbook whose go authorizes exactly its listed merges, at their recorded head commits,
+in order.
 
 Each project can have a zellij session named after its slug (`programs.proj.zellij`). `proj
 session` starts it from the project's `zellij.kdl`, or a generated layout with a tab for the

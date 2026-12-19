@@ -131,40 +131,64 @@ let
 
     - Define: one spec for the batch, under Notes. It lists each PR (repo, branch, what it
       does) and a numbered runbook. Each runbook step names its owner (you or the user), the
-      check that proves it worked, and how to roll it back. Merges are runbook steps, listed
-      by repo and PR number once the PRs exist.
-    - Implement: write every PR in the batch before the run starts.
-      - Branch from the default branch unless a PR's code builds on another PR's code.
-      - Only then stack it: create the worktree with `proj add-repo <repo> -n <repo>-<topic>
-        -b ${cfg.branchPrefix}<slug>-<topic> --base origin/<parent-branch>`, and open the PR
-        against the parent's branch.
+      check that proves it worked, and how to roll it back. A merge step also says what the
+      merge itself sets off (CI that applies changes, hosts that auto-upgrade from the
+      default branch): such a merge is a deploy, and its check and rollback treat it as one.
+    - Implement: the go-ahead to implement a batch covers every branch and PR its spec lists,
+      in their repos, and nothing else. Write every PR before the run starts.
+      - Branch from the default branch unless a PR's code builds on another PR's code. Only
+        then stack it: push the parent first, create the worktree with `proj add-repo <repo>
+        -n <repo>-<topic> -b ${cfg.branchPrefix}<slug>-<topic> --base origin/<parent-branch>`,
+        and open the PR against the parent's branch.
+      - CI often runs only for PRs against the default branch, so a stacked PR may have no
+        checks until it is retargeted. "No checks reported" is never green: hand it back as
+        "CI pending retarget", with your own build and test results.
       - Open every PR in a batch as a draft, and never set auto-merge on one. A draft can't be
-        merged by anyone, so nothing lands before its step. Mark each PR ready just before its
-        merge step, and check `gh pr view <n> --json isDraft,autoMergeRequest` at hand-back
-        and before each merge.
+        merged by anyone, so nothing lands before its step.
     - Review: one independent review of the whole batch, given the spec (runbook included)
-      and every PR's diff, with the same rules as phase 2. Ask it to check the order of the
-      steps and how the PRs interact, as well as each diff. Post a review comment on each PR,
-      with its own findings and the batch-wide ones.
-    - Hand back: every PR link, the review's outcome, CI status per PR, and the runbook.
+      and every PR's diff, with the same rules as phase 2, at most two rounds. Ask it to
+      check the order of the steps and how the PRs interact, as well as each diff. Post a
+      review comment on each PR, with its own findings and the batch-wide ones.
+    - Hand back: every PR link, the review's outcome, CI status per PR, anything you could
+      not verify, and the runbook. Record each PR's head commit (SHA) in the Notes.
     - Run: the user's explicit instruction to run the batch's runbook is the instruction to
-      merge exactly the PRs it lists, in its order. Before each merge:
-      - the step before it has passed its check;
-      - CI is green on the PR's final commit;
-      - no commit has been pushed to the PR since the user approved the runbook (if one
-        has, ask again for that PR).
+      merge exactly the PRs it lists, at the head commits recorded at hand-back, in its
+      order. Before each merge:
+      - every earlier step is done and has passed its check. At a step the user owns, tell
+        them, wait for them to say it is done, then run or confirm its check yourself;
+      - `gh pr view <n> --json isDraft,autoMergeRequest,headRefOid,baseRefName` shows no
+        auto-merge, the recorded head commit (if it differs, ask again for that PR) and
+        the default branch as base;
+      - CI is green on that commit.
 
-      A stacked PR is merged only after its parent has merged, `proj done` has run on the
-      parent, and GitHub has retargeted the stacked PR to the default branch. Run
-      `proj done` and add a line to the Notes after each merge.
+      Then `gh pr ready <n>` and `gh pr merge <n> --merge --match-head-commit <sha>`, run
+      `proj done`, and add a line to the Notes.
+    - Stacked PRs, after the parent merges: retarget the child yourself with
+      `gh pr edit <child> --base <default-branch>` before `proj done` on the parent (deleting
+      the parent's branch first can close the child for good), confirm it with
+      `gh pr view <child> --json baseRefName`, and if no CI ran for it, start it without a
+      new commit (`gh pr close <child> && gh pr reopen <child>`) and wait for green.
     - Stop at the first failed check and report it. Don't improvise past it, and don't roll
       back unless the user has said to, or unless the runbook's rollback for that step is
-      reverting a PR it lists: then you may open a PR containing only `git revert -m 1` of that
-      PR's merge commit, and merge it once its CI is green.
-    - The runbook does not cover PRs it doesn't list, deploys or anything that needs sudo.
-      Those stay the user's unless the runbook names them as yours and the user has agreed.
-    - A change the user asks for mid-run sends the affected PRs back to phase 2 (and the
-      whole batch back to review if it changes the runbook); the remaining steps wait.
+      reverting PRs it lists. That revert is the one PR you may open that the runbook
+      doesn't list:
+      - make its worktree with `proj add-repo <repo> -n <repo>-revert-<n> -b
+        ${cfg.branchPrefix}<slug>-revert-<n>`; its only commits are `git revert -m 1` of
+        merge commits;
+      - revert merged PRs that build on the failed one first, newest first, in the same PR;
+      - merge it once its CI is green (no review needed), `proj done` it, and add a line to
+        the Notes.
+
+      Then stop and wait for the user. When reporting any stop, say which merged changes are
+      already live and which will deploy on their own (auto-upgrades), revert included.
+    - Unlisted PRs are never covered. Deploys and anything that needs sudo stay the user's
+      unless the runbook names them as yours and the user has agreed.
+    - The go lasts until the run stops. After a failed check, a rollback, or a change the
+      user asks for mid-run, resume only when the user says so again. A change mid-run
+      sends the affected PRs back to phase 2, and the whole batch back to review if it
+      changes the runbook. A runbook whose steps are days apart (a soak) can resume in a
+      later session on the original go only if the Notes record where it stopped and
+      nothing has failed.
   ''
   + lib.optionalString (
     cfg.agentInstructions.extraText != ""
