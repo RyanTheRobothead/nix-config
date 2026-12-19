@@ -61,9 +61,10 @@ let
     ])
   ];
 
-  # What the internet sees: SWAG on Cerberus until Phase 2 moves each name
-  # here. Each checks a health path and that its certificate has two weeks
-  # left.
+  # What the internet sees: nginx here for the names Phase 2 has moved
+  # (audiobookshelf, foundry, neofoundry since batch 2), SWAG on Cerberus for
+  # the rest. Each follows public DNS, checking a health path and that its
+  # certificate has two weeks left.
   public =
     lib.mapAttrsToList
       (
