@@ -98,7 +98,8 @@ let
        - One worktree and branch per change. A project's first change may use the worktree
          `proj new -r` made (branch ${cfg.branchPrefix}<slug>); give later ones their own:
          `proj add-repo <repo> -n <repo>-<topic> -b ${cfg.branchPrefix}<slug>-<topic>`.
-       - Build and test it, commit, push, and open a PR against the default branch.
+       - Build and test it, commit, push, and open a PR against the default branch (in a
+         batch, a stacked PR targets its parent's branch; see Batches).
        - Independent review: start a fresh subagent and give it the spec and the diff (the
          output of `gh pr diff <n>`, or a commit range to read in the worktree). Not the PR
          description, earlier review comments, your reasoning or your conclusions. Tell it
@@ -114,13 +115,56 @@ let
     3. Feedback. A change the user asks for returns to phase 2 on the same branch and PR;
        update the spec first if it changes it. The next review covers the whole diff against
        the spec, not only the new commits. Questions get answers, not commits.
-    4. Merge, only when the user explicitly tells you to merge this PR. Approval, praise or
-       "looks good" is not that. Check CI is green on the final commit (if not, report it
-       and don't merge), merge with a merge
-       commit (`gh pr merge <n> --merge`, without --delete-branch), then run
+    4. Merge, only when the user explicitly tells you to merge this PR, or to run a batch
+       runbook that lists it (see Batches). Approval, praise or "looks good" is not that.
+       Check CI is green on the final commit (if not, report it and don't merge), merge with
+       a merge commit (`gh pr merge <n> --merge`, without --delete-branch), then run
        `proj done <worktree>`: it checks the branch was merged, deletes the remote branch and
        removes the worktree (keeping the local branch). If it refuses, report why rather than
        working around it. Add a line to the Notes.
+
+    ## Batches
+
+    A batch is a change that takes several PRs, possibly across repos, with manual steps
+    between them: deploys, soak periods, checks. Write every PR up front, then do all the
+    steps in one sitting, instead of running each PR through the four phases in turn.
+
+    - Define: one spec for the batch, under Notes. It lists each PR (repo, branch, what it
+      does) and a numbered runbook. Each runbook step names its owner (you or the user), the
+      check that proves it worked, and how to roll it back. Merges are runbook steps, listed
+      by repo and PR number once the PRs exist.
+    - Implement: write every PR in the batch before the run starts.
+      - Branch from the default branch unless a PR's code builds on another PR's code.
+      - Only then stack it: create the worktree with `proj add-repo <repo> -n <repo>-<topic>
+        -b ${cfg.branchPrefix}<slug>-<topic> --base origin/<parent-branch>`, and open the PR
+        against the parent's branch.
+      - Open every PR in a batch as a draft, and never set auto-merge on one. A draft can't be
+        merged by anyone, so nothing lands before its step. Mark each PR ready just before its
+        merge step, and check `gh pr view <n> --json isDraft,autoMergeRequest` at hand-back
+        and before each merge.
+    - Review: one independent review of the whole batch, given the spec (runbook included)
+      and every PR's diff, with the same rules as phase 2. Ask it to check the order of the
+      steps and how the PRs interact, as well as each diff. Post a review comment on each PR,
+      with its own findings and the batch-wide ones.
+    - Hand back: every PR link, the review's outcome, CI status per PR, and the runbook.
+    - Run: the user's explicit instruction to run the batch's runbook is the instruction to
+      merge exactly the PRs it lists, in its order. Before each merge:
+      - the step before it has passed its check;
+      - CI is green on the PR's final commit;
+      - no commit has been pushed to the PR since the user approved the runbook (if one
+        has, ask again for that PR).
+
+      A stacked PR is merged only after its parent has merged, `proj done` has run on the
+      parent, and GitHub has retargeted the stacked PR to the default branch. Run
+      `proj done` and add a line to the Notes after each merge.
+    - Stop at the first failed check and report it. Don't improvise past it, and don't roll
+      back unless the user has said to, or unless the runbook's rollback for that step is
+      reverting a PR it lists: then you may open a PR containing only `git revert -m 1` of that
+      PR's merge commit, and merge it once its CI is green.
+    - The runbook does not cover PRs it doesn't list, deploys or anything that needs sudo.
+      Those stay the user's unless the runbook names them as yours and the user has agreed.
+    - A change the user asks for mid-run sends the affected PRs back to phase 2 (and the
+      whole batch back to review if it changes the runbook); the remaining steps wait.
   ''
   + lib.optionalString (
     cfg.agentInstructions.extraText != ""
