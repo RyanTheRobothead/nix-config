@@ -305,7 +305,12 @@ in
     description = "Scan the system closure for vulnerabilities";
     onFailure = [ "vulnscan-notify-failure@%n.service" ];
     wants = [ "network-online.target" ];
-    after = [ "network-online.target" ];
+    # Aegis resolves through MagicDNS: a catch-up run at boot needs it for
+    # CISA's catalog, NVD and osv.dev
+    after = [
+      "network-online.target"
+      "tailscaled.service"
+    ];
     startAt = "*-*-* 03:00:00";
     path = [
       pkgs.vulnix

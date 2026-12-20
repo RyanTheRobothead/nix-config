@@ -584,7 +584,7 @@ def describe(f):
     return f"{f['host']}/{f['container']}: {f['id']} {f['severity']}{kev} in {pkgs}; {fix}"
 
 
-def message(title, lines, footer=""):
+def message(title, lines, footer="", report=None):
     """An ntfy message that fits, ending with how many lines didn't.
 
     The title's first line is the notification's title; any further lines
@@ -593,7 +593,7 @@ def message(title, lines, footer=""):
     first, _, rest = title.partition("\n")
     out = [rest] if rest else []
     for i, line in enumerate(lines):
-        more = f"...and {len(lines) - i} more in {REPORT}"
+        more = f"...and {len(lines) - i} more in {report or REPORT}"
         if len("\n".join(out + ["- " + line, more, footer]).encode()) > NTFY_LIMIT:
             out.append(more)
             break
@@ -921,7 +921,7 @@ def summary():
     # The system closure's own message, so neither list pushes the other off
     nix_title, nix_lines = nix_summary_lines()
     if nix_title:
-        post(message(nix_title, nix_lines), "digest")
+        post(message(nix_title, nix_lines, report=NIX / "report.json"), "digest")
     # Its own message, so the Critical list can't push it off the end
     if trust or unchecked or waiting:
         detail = [describe_watch(w) for w in waiting] + trust_lines(trust)
@@ -943,6 +943,8 @@ KEV_URL = os.environ.get(
 )
 # Replay a vulnxscan CSV instead of scanning (tests and dry runs)
 NIX_CSV = os.environ.get("VULNSCAN_NIX_CSV")
+# OSV's rows carry OSV-* IDs, never CVEs, so they can't match KEV; OSV adds
+# to the summary's counts only
 NIX_SCANNERS = ["vulnix", "grype", "osv"]
 # vulnxscan carries on without a scanner that fails (vulnix, when NVD is
 # slow): alert once one has been missing this many runs, then daily
@@ -971,22 +973,41 @@ def kev_catalog():
 
 def nix_exclusions():
     """security/nix-exclusions.toml: findings known to be false. An entry
-    without `versions` covers any version (a name collision); one with
-    `versions` covers only those (already fixed), so an older copy elsewhere
-    in the closure still shows."""
+    with neither `versions` nor `fixed` covers any version (not this
+    package at all); `versions` covers exactly those, `fixed` that version
+    and later, so an affected copy elsewhere in the closure still shows.
+    A malformed entry fails the run rather than covering more than meant."""
     entries = load_toml(NIX_EXCLUSIONS).get("exclude", []) if NIX_EXCLUSIONS else []
     for e in entries:
         missing = {"id", "package", "reason"} - set(e)
-        if missing:
-            raise SystemExit(f"nix exclusion {e} lacks {', '.join(sorted(missing))}")
+        unknown = set(e) - {"id", "package", "reason", "versions", "fixed"}
+        if missing or unknown:
+            raise SystemExit(
+                f"nix exclusion {e}: missing {sorted(missing)}, unknown {sorted(unknown)}"
+            )
+        if "versions" in e and not (
+            isinstance(e["versions"], list) and all(isinstance(v, str) for v in e["versions"])
+        ):
+            raise SystemExit(f"nix exclusion {e}: versions must be a list of strings")
+        if "fixed" in e and not (isinstance(e["fixed"], str) and version_key(e["fixed"])):
+            raise SystemExit(f"nix exclusion {e}: fixed must be a version string")
+        if "versions" in e and "fixed" in e:
+            raise SystemExit(f"nix exclusion {e}: give versions or fixed, not both")
     return entries
 
 
 def excluded(entries, vid, package, version):
     for e in entries:
-        if e["id"] == vid and e["package"] == package:
-            if "versions" not in e or version in e["versions"]:
+        if e["id"] != vid or e["package"] != package:
+            continue
+        if "versions" in e:
+            if version in e["versions"]:
                 return True
+        elif "fixed" in e:
+            if version_key(version) >= version_key(e["fixed"]):
+                return True
+        else:
+            return True
     return False
 
 
@@ -1015,15 +1036,23 @@ def vulnxscan(system, out):
                 cwd=tmp,
                 env=TOOL_ENV,
             )
-            (out / "vulnxscan.log").write_text(run.stderr[-20000:])
-            if run.returncode != 0 or not os.path.exists(f"{tmp}/vulns.csv"):
+            # Whole: a dropped scanner's warning comes early, before the
+            # findings table vulnxscan logs at the end
+            (out / "vulnxscan.log").write_text(run.stderr)
+            if run.returncode != 0:
                 raise SystemExit(f"vulnxscan failed ({run.returncode}); see {out}/vulnxscan.log")
+            if not os.path.exists(f"{tmp}/vulns.csv"):
+                raise SystemExit(f"vulnxscan found nothing at all, which no run so far has; see {out}/vulnxscan.log")
             os.replace(f"{tmp}/vulns.csv", out / "vulnxscan.csv")
     with open(out / "vulnxscan.csv", newline="") as f:
         reader = csv.DictReader(f)
         rows = list(reader)
-        # A scanner that failed has no column at all
-        scanners = [k for k in NIX_SCANNERS if k in (reader.fieldnames or [])]
+    # vulnxscan drops vulnix's column when vulnix fails, but always writes
+    # Grype's and OSV's (a hard failure of either fails vulnxscan, so this
+    # unit). Count a scanner only if it found something: every trial day had
+    # hundreds from vulnix and Grype and about 40 from OSV, so none means it
+    # didn't really run (no SBOM matches, an empty answer from osv.dev).
+    scanners = [k for k in NIX_SCANNERS if any(r.get(k) == "1" for r in rows)]
     return rows, scanners
 
 
@@ -1113,14 +1142,16 @@ def alert_nix_missing(state, missing):
     m["scanners"] = missing
     last = m.get("alerted")
     if m["runs"] >= NIX_MISSING_ALERT_RUNS and (
-        last is None or time.time() - datetime.fromisoformat(last).timestamp() >= 23 * 3600
+        # Runs are daily but finish at varying times (NVD is slow exactly
+        # when vulnix drops out), so not a full day
+        last is None or time.time() - datetime.fromisoformat(last).timestamp() >= 20 * 3600
     ):
         post(
             message(
                 f"**{HOST}'s system scan is missing {', '.join(missing)}**\n"
                 f"{m['runs']} runs in a row since {m['since']}, so its findings aren't checked.",
                 [],
-                f"vulnxscan's log is under {NIX}/.",
+                f"Why: {NIX}/<date>/vulnxscan.log.",
             ),
             "alerts",
             4,
@@ -1133,6 +1164,9 @@ def alert_nix_missing(state, missing):
 def nix_scan():
     """Scan the system closure with vulnxscan, page on new known-exploited
     findings that no exclusion covers, and record the rest for the summary."""
+    if (DRY_RUN or NIX_CSV) and STATE == Path("/var/lib/vulnscan"):
+        # Its state would become the real run's: set VULNSCAN_STATE elsewhere
+        raise SystemExit("a dry or replayed run needs its own VULNSCAN_STATE")
     kev = kev_catalog()
     exclusions = nix_exclusions()
     system = os.path.realpath(SYSTEM)
@@ -1147,6 +1181,7 @@ def nix_scan():
         "system": system,
         "scanners": scanners,
         "missing": missing,
+        "by": {k: sum(r.get(k) == "1" for r in rows) for k in NIX_SCANNERS},
         "findings": findings,
     }
     write_json(out / "report.json", report)
@@ -1164,7 +1199,13 @@ def nix_scan():
             if paging
             else "No known-exploited findings outside the exclusions."
         )
-        post(message(title, [describe_nix(f) for f in paging]), "security")
+        # Urgent if the baseline already holds something to act on
+        post(
+            message(title, [describe_nix(f) for f in paging], report=NIX / "report.json"),
+            "security",
+            5 if paging else 3,
+            ["rotating_light"] if paging else [],
+        )
     else:
         new = [f for f in paging if f["key"] not in state["paged"]]
         if new:
@@ -1173,6 +1214,7 @@ def nix_scan():
                     f"**{len(new)} known-exploited vulnerabilities in {HOST}'s system**",
                     [describe_nix(f) for f in new],
                     "False alarm? Add it to security/nix-exclusions.toml with a reason.",
+                    report=NIX / "report.json",
                 ),
                 "security",
                 5,
@@ -1193,7 +1235,7 @@ def nix_scan():
             shutil.rmtree(d)
     log(
         f"{len(findings)} system findings, {sum(f['excluded'] for f in findings)} excluded, "
-        f"{len(paging)} known exploited; scanners {', '.join(scanners)}"
+        f"{len(paging)} known exploited; by scanner {json.dumps(report['by'])}"
     )
 
 

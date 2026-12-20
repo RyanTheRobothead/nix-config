@@ -4,20 +4,25 @@
 # Ruby or PHP library with the same name as something else matches it; Grype
 # without the distro context or patches that fixed it.
 #
-# An entry needs `id`, `package` (as vulnxscan names it) and `reason`.
-# Without `versions` it covers every version: use that only for a name
-# collision, where no version of this package is the thing NVD means. With
-# `versions` it covers only those, so an affected copy elsewhere in the
-# closure still shows. Check each one by hand; first set from the scanner
-# trial's 2026-12-19 run (homelab project, scratch/scanner-trial/findings.md).
+# An entry needs `id`, `package` (as vulnxscan names it) and `reason`, and
+# may have one of:
+# - neither: covers every version. Only for a finding that no version of
+#   this package can have (another product of the same name, or another
+#   distro's or platform's build).
+# - `fixed`: covers that version and later (compared digit by digit), for a
+#   bug fixed upstream that a scanner still matches.
+# - `versions`: covers exactly those, for a version string the scanner
+#   misread.
+# Anything else fails the scan. Check each one by hand; the first set is
+# from the scanner trial (homelab project, scratch/scanner-trial/findings.md).
 #
 # [[exclude]]
-# id = "CVE-2026-27820"
-# package = "zlib"
-# versions = ["1.3.2"]  # optional
+# id = "CVE-2026-111497"
+# package = "brotli"
+# fixed = "1.2.1"
 # reason = "..."
 
-# Name collisions: NVD's product isn't this package
+# Another product with the same name
 
 [[exclude]]
 id = "CVE-2026-27820"
@@ -70,6 +75,13 @@ package = "network"
 reason = "Fidelis Network and Deception, not Haskell's network library"
 
 [[exclude]]
+id = "CVE-2026-97229"
+package = "ruby"
+reason = "Known exploited, but in GitLab CE/EE (a regular expression issue), not Ruby itself; paged falsely in the trial from 2026-11-04 to 11-29"
+
+# Another distro's or platform's build only
+
+[[exclude]]
 id = "CVE-2022-0543"
 package = "redis"
 reason = "Known exploited, but only in Debian's and Ubuntu's packaging of Redis's Lua; nixpkgs builds upstream's"
@@ -111,28 +123,28 @@ package = "zlib"
 versions = ["0.7.1.1"]
 reason = "Haskell's zlib binding 0.7.1.1; a 2002 bug in zlib C before 1.1.4"
 
-# Already fixed in this version
+# Fixed upstream
 
 [[exclude]]
 id = "CVE-2026-111497"
 package = "brotli"
-versions = ["1.2.1"]
-reason = "Known exploited, but NVD's ranges end before 1.2.1, the fixed release"
+fixed = "1.2.1"
+reason = "Known exploited, but Google's brotli is affected only before 1.2.1. vulnix ignores the vendor, so it probably matches NVD's range for the Go port (andybalholm/brotli, before 1.2.7)"
 
 [[exclude]]
 id = "CVE-2026-8376"
 package = "perl"
-versions = ["5.42.3"]
+fixed = "5.42.3"
 reason = "Fixed in 5.42.3 (NVD: affected through 5.42.2); 32-bit builds only anyway"
 
 [[exclude]]
 id = "CVE-2024-47175"
 package = "libppd"
-versions = ["2.1.1"]
-reason = "Fixed in libppd 2.1.0"
+fixed = "2.1.1"
+reason = "Affected through 2.1b1, fixed upstream by 2.1.1"
 
 [[exclude]]
 id = "CVE-2014-9826"
 package = "imagemagick"
-versions = ["7.1.2-35"]
-reason = "A 2014 ImageMagick 6 bug, fixed long before 7.1"
+fixed = "7.1.2-35"
+reason = "A 2014 ImageMagick 6 bug; long fixed in 7.1"
