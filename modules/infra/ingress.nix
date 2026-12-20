@@ -112,8 +112,13 @@ in
 
     # nginx's defaults (one worker, 512 connections, two per proxied request)
     # are too few once every household client's websockets and image grids
-    # come through here (Phase 2 batch 3); SWAG ran a worker per core
-    appendConfig = "worker_processes auto;";
+    # come through here (Phase 2 batch 3); SWAG ran a worker per core. Each
+    # connection is a file, and systemd's default limit (1024) would cap
+    # this quietly (nginx warns below the journal's error level).
+    appendConfig = ''
+      worker_processes auto;
+      worker_rlimit_nofile 8192;
+    '';
     eventsConfig = "worker_connections 4096;";
 
     # Jellyfin's LG TV app (webOS) needs this CORS origin; empty, nginx sends
@@ -152,7 +157,8 @@ in
     # Phase 2 batch 3: the rest of SWAG's names. Settings per SWAG's
     # proxy-confs; their extra locations that only repeat "/" (immich's and
     # request's api, warden's admin, api and notifications/hub) aren't
-    # needed, since "/" proxies websockets for every path.
+    # needed, since "/" proxies websockets for every path. Ombi's swagger
+    # rewrite applied only under an /ombi base path, which this isn't.
     virtualHosts."immich.ryandlewis.dev" = aegisProxy 2283 "0";
     virtualHosts."request.ryandlewis.dev" = aegisProxy 3579 "0";
     virtualHosts."collabora.ryandlewis.dev" = aegisProxy 9980 "0";
