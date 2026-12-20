@@ -63,7 +63,6 @@ D("ryandlewis.dev", REG_NONE, DnsProvider(DSP_DESEC),
   // Phase 2 flips these one by one, with DNS as the rollback, so all stay at
   // deSEC's 3600 minimum (immich and plex were 14400).
   A("*", CERBERUS),
-  A("warden", CERBERUS),
 
   // SleeperService (Phase 1): the host itself, the nginx test page, and
   // Headscale's control server and ntfy. Explicit names win over the wildcard.
@@ -91,6 +90,10 @@ D("ryandlewis.dev", REG_NONE, DnsProvider(DSP_DESEC),
   A("jellyfin", SLEEPERSERVICE_V4),
   A("plex", SLEEPERSERVICE_V4),
   A("request", SLEEPERSERVICE_V4),
+
+  // Phase 2 batch 3, second switch, on its own test day: Vaultwarden.
+  // Rollback: point it back at CERBERUS.
+  A("warden", SLEEPERSERVICE_V4),
 
   // Proton Mail. mailsec is Proton's backup MX at 20, per its setup guides
   // (Squarespace had both at 10, which splits delivery between them).
