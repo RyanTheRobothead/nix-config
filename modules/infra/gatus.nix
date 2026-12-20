@@ -95,6 +95,27 @@ let
 
   home = [ (http "home" "home-assistant" "http://homeassistant:8123") ];
 
+  # Aegis's weekly volume backup (dockerfiles aegis/backup.env,
+  # `30 3 * * SAT`, in Aegis's time zone) stops its containers for about
+  # eight minutes, and about 25 checks then alerted and resolved at once
+  # every Saturday: alert fatigue that hid a real failure for six days
+  # (2026-12-13). Only the checks that go to Aegis, so this host's own
+  # Saturday upgrade and reboot (03:40, profiles/server.nix) still alert.
+  # No alerts in the window; a check still failing after it alerts.
+  duringAegisBackup =
+    endpoint:
+    endpoint
+    // {
+      maintenance-windows = [
+        {
+          start = "03:25";
+          duration = "30m";
+          timezone = "America/Chicago";
+          every = [ "Saturday" ];
+        }
+      ];
+    };
+
   # This host's own public face. ntfy's down state can't alert through
   # itself; Aegis's Gatus watches it too and falls back to Discord.
   self = [
@@ -144,18 +165,7 @@ in
           send-on-resolved = true;
         };
       };
-      # Aegis's weekly volume backup (dockerfiles aegis/backup.env,
-      # `30 3 * * SAT`) stops its containers for about eight minutes, and
-      # about 25 checks then alerted and resolved at once every Saturday:
-      # alert fatigue that hid a real failure for six days (2026-12-13).
-      # No alerts in this window; a check still failing after it alerts.
-      maintenance = {
-        start = "03:25";
-        duration = "30m";
-        timezone = "America/Chicago";
-        every = [ "Saturday" ];
-      };
-      endpoints = aegis ++ public ++ cerberus ++ home ++ self;
+      endpoints = map duringAegisBackup (aegis ++ public) ++ cerberus ++ home ++ self;
     };
   };
 
