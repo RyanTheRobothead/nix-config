@@ -98,7 +98,8 @@ let
        - One worktree and branch per change. A project's first change may use the worktree
          `proj new -r` made (branch ${cfg.branchPrefix}<slug>); give later ones their own:
          `proj add-repo <repo> -n <repo>-<topic> -b ${cfg.branchPrefix}<slug>-<topic>`.
-       - Build and test it, commit, push, and open a PR against the default branch.
+       - Build and test it, commit, push, and open a PR against the default branch (in a
+         batch, a stacked PR targets its parent's branch; see Batches).
        - Independent review: start a fresh subagent and give it the spec and the diff (the
          output of `gh pr diff <n>`, or a commit range to read in the worktree). Not the PR
          description, earlier review comments, your reasoning or your conclusions. Tell it
@@ -114,13 +115,86 @@ let
     3. Feedback. A change the user asks for returns to phase 2 on the same branch and PR;
        update the spec first if it changes it. The next review covers the whole diff against
        the spec, not only the new commits. Questions get answers, not commits.
-    4. Merge, only when the user explicitly tells you to merge this PR. Approval, praise or
-       "looks good" is not that. Check CI is green on the final commit (if not, report it
-       and don't merge), merge with a merge
-       commit (`gh pr merge <n> --merge`, without --delete-branch), then run
+    4. Merge, only when the user explicitly tells you to merge this PR, or to run a batch
+       runbook that lists it (see Batches). Approval, praise or "looks good" is not that.
+       Check CI is green on the final commit (if not, report it and don't merge), merge with
+       a merge commit (`gh pr merge <n> --merge`, without --delete-branch), then run
        `proj done <worktree>`: it checks the branch was merged, deletes the remote branch and
        removes the worktree (keeping the local branch). If it refuses, report why rather than
        working around it. Add a line to the Notes.
+
+    ## Batches
+
+    A batch is a change that takes several PRs, possibly across repos, with manual steps
+    between them: deploys, soak periods, checks. Write and review every PR up front, then
+    work through one runbook, instead of running each PR through the four phases in turn.
+
+    - Define: one spec for the batch, under Notes. It lists each PR (repo, branch, what it
+      does) and a numbered runbook. Each step names its owner (you or the user), the check
+      that proves it worked, and its rollback. A merge step also says what the merge sets
+      off by itself (CI that applies changes, hosts that auto-upgrade from the default
+      branch).
+    - Implement: the go-ahead covers every branch and PR the spec lists, in their repos.
+      - Branch from the default branch unless a PR's code builds on another's. Only then
+        stack it: push the parent, then
+        `proj add-repo <repo> -n <repo>-<topic> -b ${cfg.branchPrefix}<slug>-<topic> --base origin/<parent>`,
+        and open the PR against the parent's branch. If the parent changes later, rebase
+        the child onto it (`--force-with-lease`).
+      - CI may run only for PRs against the default branch, so a stacked PR can have no
+        checks until it is retargeted. Run what CI would (every build and test it runs)
+        yourself, and report its CI as "pending retarget".
+      - Open every PR as a draft, and never set auto-merge. A draft can't be merged by
+        anyone, so nothing lands before its step.
+    - Review: one independent review of the whole batch, with phase 2's rules (at most two
+      rounds), given the spec with its runbook and every PR's diff. Ask it to check the
+      order of the steps and how the PRs interact as well. Post one comment on each PR
+      recording its findings and the batch-wide ones.
+    - Hand back: every PR link, the review's outcome, CI status per PR, anything you could
+      not verify, and the runbook. Record each PR's head commit (SHA) in the Notes.
+    - Authority. When the user explicitly tells you to run (or continue) this batch's
+      runbook, in this session, you may:
+      - merge exactly the PRs it lists, at their recorded head commits, in its order, even
+        when the merge sets off a deploy;
+      - run the steps it gives you that the user agreed to, step by step, as recorded in
+        the Notes. Approving the spec or saying "run it" is not that agreement for a deploy
+        or anything that needs sudo;
+      - on a failed check, open and merge the revert that step's rollback names (below).
+
+      Nothing else: no unlisted PRs, no other deploys or sudo. The go ends when the run
+      stops, at a failed check, a rollback, a change the user asks for, or the end of the
+      session. Record in the Notes where it stopped. Only the user's word, in a session,
+      continues it.
+    - Each step: at a step the user owns, tell them, wait until they say it is done, then
+      run or confirm its check. For each merge:
+      1. Every earlier step is done and checked, and this shows no auto-merge, the recorded
+         head commit, and the default branch as base:
+         `gh pr view <n> --json isDraft,autoMergeRequest,headRefOid,baseRefName`.
+      2. If any PR merged earlier in this run in the same repo, or the PR was retargeted,
+         its CI is stale. Rerun it without a new commit:
+         `gh pr close <n> && gh pr reopen <n>`.
+      3. CI is green on that commit: every check completed and passed. No checks, or one
+         pending or queued, is not green.
+      4. `gh pr ready <n>`, then `gh pr merge <n> --merge --match-head-commit <sha>`.
+      5. For a listed PR stacked on this one: `gh pr edit <child> --base <default-branch>`,
+         and confirm it with `gh pr view <child> --json baseRefName`. Do this before the
+         next step, which deletes this PR's branch.
+      6. `proj done`, and a line in the Notes.
+
+      If any of these fails (a check, a different SHA, a conflict), stop.
+    - Stop at the first failed check and report it; don't improvise past it. If that step's
+      rollback names reverts:
+      - one revert PR per repo, opened ready (not a draft);
+      - made with `proj add-repo <repo> -n <repo>-revert-<n> -b ${cfg.branchPrefix}<slug>-revert-<n>`;
+      - containing only `git revert -m 1` of the named merge commits, newest first;
+      - merged once its CI is green, then `proj done`.
+
+      Revert only what the rollback names. If a revert conflicts, its CI fails, or the
+      rollback looks incomplete, stop and ask. After any stop, report which merged changes
+      are live and which will deploy on their own (auto-upgrades), reverts included. A
+      reverted PR can't simply be merged again: landing it again takes a revert of the
+      revert.
+    - A change the user asks for mid-run sends the affected PRs back to phase 2, and the
+      whole batch back to review if it changes the runbook.
   ''
   + lib.optionalString (
     cfg.agentInstructions.extraText != ""
