@@ -11,7 +11,8 @@
 var REG_NONE = NewRegistrar("none"); // Squarespace stays registrar until the Porkbun transfer
 var DSP_DESEC = NewDnsProvider("desec");
 
-// Cerberus (Linode). Phase 2 moves these names to SleeperService.
+// Cerberus (Linode). Phase 2 moved every name to SleeperService; kept for
+// rollback until Cerberus is decommissioned.
 var CERBERUS = "23.239.27.17";
 
 // SleeperService (Linode), Cerberus's replacement. Unlike Cerberus it has
@@ -59,10 +60,12 @@ D("ryandlewis.dev", REG_NONE, DnsProvider(DSP_DESEC),
   GITHUB_PAGES,
   CNAME("www", "ryantherobothead.github.io."),
 
-  // Services behind SWAG on Cerberus. The wildcard catches every other name.
-  // Phase 2 flips these one by one, with DNS as the rollback, so all stay at
-  // deSEC's 3600 minimum (immich and plex were 14400).
-  A("*", CERBERUS),
+  // The wildcard catches every name without its own record, now nginx on
+  // SleeperService, which refuses names it doesn't serve (SWAG answered 404).
+  // Phase 2 batch 3's last switch. Every name stays at deSEC's 3600 minimum
+  // TTL (immich and plex were 14400) while DNS is the rollback.
+  // Rollback: point it back at CERBERUS.
+  A("*", SLEEPERSERVICE_V4),
 
   // SleeperService (Phase 1): the host itself, the nginx test page, and
   // Headscale's control server and ntfy. Explicit names win over the wildcard.
@@ -120,15 +123,15 @@ END);
 // robothead.dev and luckierdodge.dev only redirect to ryandlewis.dev. At
 // Squarespace that was its forwarding service (apex A to a Squarespace IP,
 // www CNAME ext-sq.squarespace.com). deSEC has no forwarding, so both names
-// point at the public proxy: SWAG on Cerberus serves the 301 from
+// point at the public proxy: nginx on SleeperService since Phase 2 batch 3
+// (modules/infra/ingress.nix), before that SWAG on Cerberus from
 // nginx/site-confs/redirect-domains.conf (added 2026-10-26). .dev is
-// HSTS-preloaded, so at cutover, once these names resolve there, issue their
-// own certificate as that file describes; until then it serves SWAG's
-// ryandlewis.dev certificate as a placeholder.
+// HSTS-preloaded, so each needs a valid certificate of its own: SleeperService
+// gets them by DNS-01, before these records point there.
 function redirectToRyandlewis(verification) {
   return [
-    A("@", CERBERUS),
-    A("www", CERBERUS),
+    A("@", SLEEPERSERVICE_V4),
+    A("www", SLEEPERSERVICE_V4),
     verification,
   ];
 }
