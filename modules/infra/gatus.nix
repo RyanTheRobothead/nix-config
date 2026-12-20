@@ -144,6 +144,17 @@ in
           send-on-resolved = true;
         };
       };
+      # Aegis's weekly volume backup (dockerfiles aegis/backup.env,
+      # `30 3 * * SAT`) stops its containers for about eight minutes, and
+      # about 25 checks then alerted and resolved at once every Saturday:
+      # alert fatigue that hid a real failure for six days (2026-12-13).
+      # No alerts in this window; a check still failing after it alerts.
+      maintenance = {
+        start = "03:25";
+        duration = "30m";
+        timezone = "America/Chicago";
+        every = [ "Saturday" ];
+      };
       endpoints = aegis ++ public ++ cerberus ++ home ++ self;
     };
   };
