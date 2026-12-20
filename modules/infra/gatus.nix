@@ -87,9 +87,10 @@ let
         warden = "/alive";
       };
 
-  # The redirect-only domains: each answers 301 with a valid certificate,
-  # from SWAG on Cerberus until Phase 2 batch 3 moves them here. They don't
-  # touch Aegis, so the backup window doesn't apply.
+  # The redirect-only domains, apex and www: each answers 301 with a valid
+  # certificate from whichever proxy DNS points at (SWAG on Cerberus, then
+  # nginx here from Phase 2 batch 3). They don't touch Aegis, so the backup
+  # window doesn't apply.
   redirects =
     map
       (
@@ -104,7 +105,9 @@ let
       )
       [
         "robothead.dev"
+        "www.robothead.dev"
         "luckierdodge.dev"
+        "www.luckierdodge.dev"
       ];
 
   # Cerberus until it is decommissioned in Phase 2: its side services

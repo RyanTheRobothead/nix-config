@@ -130,6 +130,9 @@ D("robothead.dev", REG_NONE, DnsProvider(DSP_DESEC),
   NAMESERVER_TTL(3600), // deSEC: its minimum, and what it sets on the apex NS
   CAA_LETSENCRYPT_ONLY,
   IGNORE_ACME_CHALLENGES,
+  // www's DNS-01 challenge, pointed at the apex's: the ACME token may write
+  // only _acme-challenge itself (dns/mk-tokens.sh), and lego follows CNAMEs
+  CNAME("_acme-challenge.www", "_acme-challenge.robothead.dev."),
   redirectToRyandlewis(CNAME("ajd3tkfqnvi6", "gv-ftv4nyjx72binn.dv.googlehosted.com.")),
 END);
 
@@ -138,5 +141,7 @@ D("luckierdodge.dev", REG_NONE, DnsProvider(DSP_DESEC),
   NAMESERVER_TTL(3600), // deSEC: its minimum, and what it sets on the apex NS
   CAA_LETSENCRYPT_ONLY,
   IGNORE_ACME_CHALLENGES,
+  // As for robothead.dev
+  CNAME("_acme-challenge.www", "_acme-challenge.luckierdodge.dev."),
   redirectToRyandlewis(CNAME("7mlni7bg26nu", "gv-q37q45htgmei7g.dv.googlehosted.com.")),
 END);
