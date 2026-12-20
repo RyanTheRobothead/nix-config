@@ -63,10 +63,6 @@ D("ryandlewis.dev", REG_NONE, DnsProvider(DSP_DESEC),
   // Phase 2 flips these one by one, with DNS as the rollback, so all stay at
   // deSEC's 3600 minimum (immich and plex were 14400).
   A("*", CERBERUS),
-  A("cloud", CERBERUS),
-  A("immich", CERBERUS),
-  A("plex", CERBERUS),
-  A("request", CERBERUS),
   A("warden", CERBERUS),
 
   // SleeperService (Phase 1): the host itself, the nginx test page, and
@@ -84,6 +80,17 @@ D("ryandlewis.dev", REG_NONE, DnsProvider(DSP_DESEC),
   A("audiobookshelf", SLEEPERSERVICE_V4),
   A("foundry", SLEEPERSERVICE_V4),
   A("neofoundry", SLEEPERSERVICE_V4),
+
+  // Phase 2 batch 3, first switch: the same for SWAG's media and office
+  // names. jellyfin and collabora came through the wildcard and get their own
+  // records. Rollback: point these back at CERBERUS (jellyfin and collabora:
+  // delete them, so the wildcard catches them again).
+  A("cloud", SLEEPERSERVICE_V4),
+  A("collabora", SLEEPERSERVICE_V4),
+  A("immich", SLEEPERSERVICE_V4),
+  A("jellyfin", SLEEPERSERVICE_V4),
+  A("plex", SLEEPERSERVICE_V4),
+  A("request", SLEEPERSERVICE_V4),
 
   // Proton Mail. mailsec is Proton's backup MX at 20, per its setup guides
   // (Squarespace had both at 10, which splits delivery between them).
