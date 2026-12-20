@@ -165,7 +165,10 @@ in
     "d /var/lib/vulnscan/metrics 0750 vulnscan vulnscan -"
     "d /var/cache/vulnscan/grype 0750 vulnscan vulnscan -"
     "d /var/cache/vulnscan/tmp 0750 vulnscan vulnscan -"
-    "d /var/lib/vulnscan/trial 0750 vulnscan vulnscan -"
+    "d /var/lib/vulnscan/nix 0750 vulnscan vulnscan -"
+    # The scanner trial's records (2026-10-22 to 2026-12-19), decided and
+    # copied to the homelab project; drop this line once it has run
+    "R /var/lib/vulnscan/trial"
     # vulnix keeps its NVD data under $HOME/.cache
     "d /var/cache/vulnscan/home 0750 vulnscan vulnscan -"
   ];
@@ -294,10 +297,12 @@ in
   };
   systemd.timers.vulnscan-summary.timerConfig.Persistent = true;
 
-  # Which Nix closure scanner to keep: vulnix alone, or vulnxscan (vulnix,
-  # Grype and OSV merged). A month of daily runs in trial/, then decide.
-  systemd.services.vulnscan-nix-trial = {
-    description = "Scan the system closure with vulnix and vulnxscan, for comparison";
+  # The system closure, with vulnxscan (vulnix, Grype and OSV), chosen after a
+  # trial from 2026-10-22 to 2026-12-19: vulnix alone failed outright when NVD
+  # was slow and added nothing vulnxscan doesn't. Pages only on known-exploited
+  # findings that security/nix-exclusions.toml doesn't cover.
+  systemd.services.vulnscan-nix = {
+    description = "Scan the system closure for vulnerabilities";
     onFailure = [ "vulnscan-notify-failure@%n.service" ];
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
@@ -310,20 +315,18 @@ in
     ];
     environment = scanEnvironment // {
       HOME = "/var/cache/vulnscan/home";
-      # The scan unit keeps Grype's database current
-      GRYPE_DB_AUTO_UPDATE = "false";
-      GRYPE_CHECK_FOR_APP_UPDATE = "false";
+      VULNSCAN_NIX_EXCLUSIONS = "${../../security/nix-exclusions.toml}";
     };
     serviceConfig = scanHardening // {
       Type = "oneshot";
-      ExecStart = "${lib.getExe scanner} nix-trial";
+      ExecStart = "${lib.getExe scanner} nix-scan";
       Nice = 19;
       IOSchedulingClass = "idle";
       # NVD's feeds can crawl
       TimeoutStartSec = "3h";
     };
   };
-  systemd.timers.vulnscan-nix-trial.timerConfig.Persistent = true;
+  systemd.timers.vulnscan-nix.timerConfig.Persistent = true;
 
   systemd.services."vulnscan-notify-failure@" = {
     description = "Report that %i failed";

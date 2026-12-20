@@ -3,7 +3,7 @@
   vulnscan-scan scan              SBOM new digests, rescan everything, alert
   vulnscan-scan summary           post the weekly summary
   vulnscan-scan notify-failure U  post that unit U failed
-  vulnscan-scan nix-trial         run both Nix closure scanners, record results
+  vulnscan-scan nix-scan          scan the system closure with vulnxscan, alert
 
 Reads the inventories vulnscan-inventory writes. Image SBOMs come from the
 saved archive for this host's images and from the registry, by digest, for
@@ -18,6 +18,13 @@ runtimes that carry their own trust decisions. New trust findings post once.
 Fix watches (security/fix-watch.toml) post when a fix appears and again when
 every watched container runs it.
 
+The system closure: vulnxscan (vulnix, Grype and OSV) scans it daily. A
+finding pages when it is in CISA's KEV catalog and security/nix-exclusions.toml
+doesn't cover it; the weekly summary lists those and the Critical ones. The
+scanners match by name and version, and on 2026-12-19 every KEV match in the
+closure was false, so nothing else pages. A scanner missing from vulnxscan's
+output two runs in a row alerts.
+
 Alerts go to ntfy on SleeperService: pages and trust findings to `security`,
 summaries to `digest`, unit failures and containers left a day without an
 SBOM to `alerts`, urgent when known exploited.
@@ -31,6 +38,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -910,6 +918,10 @@ def summary():
     )
     lines = [describe(f) for f in paging] + [describe(f) for f in new if not f["page"]]
     post(message(title, lines, "; ".join(footer_bits)), "digest")
+    # The system closure's own message, so neither list pushes the other off
+    nix_title, nix_lines = nix_summary_lines()
+    if nix_title:
+        post(message(nix_title, nix_lines), "digest")
     # Its own message, so the Critical list can't push it off the end
     if trust or unchecked or waiting:
         detail = [describe_watch(w) for w in waiting] + trust_lines(trust)
@@ -921,77 +933,286 @@ def summary():
     write_json(ALERTS, state)
 
 
-TRIAL = STATE / "trial"
-TRIAL_DAYS = 45
+NIX = STATE / "nix"
+NIX_DAYS = 45
+NIX_EXCLUSIONS = os.environ.get("VULNSCAN_NIX_EXCLUSIONS")
+NIX_METRICS = STATE / "metrics" / "vulnscan-nix.prom"
+KEV_URL = os.environ.get(
+    "VULNSCAN_KEV_URL",
+    "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+)
+# Replay a vulnxscan CSV instead of scanning (tests and dry runs)
+NIX_CSV = os.environ.get("VULNSCAN_NIX_CSV")
+NIX_SCANNERS = ["vulnix", "grype", "osv"]
+# vulnxscan carries on without a scanner that fails (vulnix, when NVD is
+# slow): alert once one has been missing this many runs, then daily
+NIX_MISSING_ALERT_RUNS = 2
 
 
-def nix_trial():
-    """Scan the system closure with vulnix and with vulnxscan, and keep both.
+def kev_catalog():
+    """CISA's known-exploited CVE IDs. vulnxscan's rows carry no KEV flag,
+    so a failed fetch fails the run: paging on KEV can't silently stop."""
+    for attempt in (1, 2):
+        try:
+            req = urllib.request.Request(KEV_URL, headers={"User-Agent": "vulnscan"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                data = json.load(r)
+            break
+        except OSError as e:
+            if attempt == 2:
+                raise SystemExit(f"can't fetch CISA's KEV catalog: {e}")
+            time.sleep(30)
+    ids = {v["cveID"] for v in data["vulnerabilities"]}
+    # The same kind of check as the image scan's Log4Shell fixture
+    if "CVE-2021-44228" not in ids:
+        raise SystemExit("CISA's KEV catalog has no Log4Shell entry; its format has changed")
+    return ids
 
-    A month of these decides which scanner stays (Phase 6): fewer false
-    alarms wins, and a scanner that can't fetch its data counts against it.
-    Nothing alerts; a run that fails is recorded, not raised.
-    """
+
+def nix_exclusions():
+    """security/nix-exclusions.toml: findings known to be false. An entry
+    without `versions` covers any version (a name collision); one with
+    `versions` covers only those (already fixed), so an older copy elsewhere
+    in the closure still shows."""
+    entries = load_toml(NIX_EXCLUSIONS).get("exclude", []) if NIX_EXCLUSIONS else []
+    for e in entries:
+        missing = {"id", "package", "reason"} - set(e)
+        if missing:
+            raise SystemExit(f"nix exclusion {e} lacks {', '.join(sorted(missing))}")
+    return entries
+
+
+def excluded(entries, vid, package, version):
+    for e in entries:
+        if e["id"] == vid and e["package"] == package:
+            if "versions" not in e or version in e["versions"]:
+                return True
+    return False
+
+
+def cvss_severity(score):
+    try:
+        score = float(score)
+    except (TypeError, ValueError):
+        return "Unknown"
+    for floor, name in ((9, "Critical"), (7, "High"), (4, "Medium"), (0.1, "Low")):
+        if score >= floor:
+            return name
+    return "Unknown"
+
+
+def vulnxscan(system, out):
+    """Run vulnxscan (vulnix, Grype and OSV) on the closure; its CSV rows."""
+    if NIX_CSV:
+        shutil.copyfile(NIX_CSV, out / "vulnxscan.csv")
+    else:
+        with tempfile.TemporaryDirectory(dir=out) as tmp:
+            # Grype reads the database the scan unit keeps current
+            run = subprocess.run(
+                ["vulnxscan", system, "--out", f"{tmp}/vulns.csv"],
+                capture_output=True,
+                text=True,
+                cwd=tmp,
+                env=TOOL_ENV,
+            )
+            (out / "vulnxscan.log").write_text(run.stderr[-20000:])
+            if run.returncode != 0 or not os.path.exists(f"{tmp}/vulns.csv"):
+                raise SystemExit(f"vulnxscan failed ({run.returncode}); see {out}/vulnxscan.log")
+            os.replace(f"{tmp}/vulns.csv", out / "vulnxscan.csv")
+    with open(out / "vulnxscan.csv", newline="") as f:
+        reader = csv.DictReader(f)
+        rows = list(reader)
+        # A scanner that failed has no column at all
+        scanners = [k for k in NIX_SCANNERS if k in (reader.fieldnames or [])]
+    return rows, scanners
+
+
+def nix_findings(rows, scanners, kev, exclusions):
+    """One finding per CVE and package, however many versions carry it, so
+    a version bump that doesn't fix it isn't new."""
+    found = {}
+    for r in rows:
+        key = f"{r['vuln_id']} {r['package']}"
+        f = found.setdefault(
+            key,
+            {
+                "key": key,
+                "id": r["vuln_id"],
+                "package": r["package"],
+                "versions": [],
+                "score": None,
+                "scanners": [],
+                "kev": r["vuln_id"] in kev,
+                "excludedVersions": [],
+            },
+        )
+        version = r.get("version_local", "")
+        f["versions"].append(version)
+        try:
+            score = float(r.get("severity") or "")
+            f["score"] = max(score, f["score"] or 0)
+        except ValueError:
+            pass
+        for k in scanners:
+            if r.get(k) == "1" and k not in f["scanners"]:
+                f["scanners"].append(k)
+        if excluded(exclusions, r["vuln_id"], r["package"], version):
+            f["excludedVersions"].append(version)
+    for f in found.values():
+        f["severity"] = cvss_severity(f["score"])
+        f["excluded"] = len(f["excludedVersions"]) == len(f["versions"])
+    return sorted(
+        found.values(),
+        key=lambda f: (f["excluded"], not f["kev"], -(f["score"] or 0), f["key"]),
+    )
+
+
+def describe_nix(f):
+    kev = ", known exploited" if f["kev"] else ""
+    versions = ", ".join(sorted(set(f["versions"]) - set(f["excludedVersions"])))
+    return f"{HOST} system: {f['id']} {f['severity']}{kev} in {f['package']} {versions} ({'+'.join(f['scanners'])})"
+
+
+def write_nix_metrics(report):
+    counts = {}
+    for f in report["findings"]:
+        k = (f["severity"], str(f["excluded"]).lower())
+        counts[k] = counts.get(k, 0) + 1
+    lines = [
+        "# HELP vulnscan_nix_findings Findings in the system closure, one per CVE and package",
+        "# TYPE vulnscan_nix_findings gauge",
+    ]
+    for (sev, exc), n in sorted(counts.items()):
+        lines.append(f'vulnscan_nix_findings{{host="{HOST}",severity="{sev}",excluded="{exc}"}} {n}')
+    lines += [
+        "# HELP vulnscan_nix_kev Known-exploited findings in the system closure, not excluded",
+        "# TYPE vulnscan_nix_kev gauge",
+        f'vulnscan_nix_kev{{host="{HOST}"}} {sum(f["kev"] and not f["excluded"] for f in report["findings"])}',
+        "# HELP vulnscan_nix_scanners_missing Scanners missing from the last closure scan",
+        "# TYPE vulnscan_nix_scanners_missing gauge",
+        f'vulnscan_nix_scanners_missing{{host="{HOST}"}} {len(report["missing"])}',
+        "# HELP vulnscan_nix_last_scan_timestamp_seconds When the last closure scan finished",
+        "# TYPE vulnscan_nix_last_scan_timestamp_seconds gauge",
+        f'vulnscan_nix_last_scan_timestamp_seconds{{host="{HOST}"}} {int(time.time())}',
+    ]
+    NIX_METRICS.parent.mkdir(parents=True, exist_ok=True)
+    tmp = NIX_METRICS.with_name(f".{NIX_METRICS.name}.part")
+    tmp.write_text("\n".join(lines) + "\n")
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, NIX_METRICS)
+
+
+def alert_nix_missing(state, missing):
+    """Alert once a scanner has been missing NIX_MISSING_ALERT_RUNS runs in
+    a row, then daily while it stays missing; a full run starts over."""
+    if not missing:
+        state.pop("missing", None)
+        return
+    m = state.get("missing", {"since": now(), "runs": 0})
+    m["runs"] += 1
+    m["scanners"] = missing
+    last = m.get("alerted")
+    if m["runs"] >= NIX_MISSING_ALERT_RUNS and (
+        last is None or time.time() - datetime.fromisoformat(last).timestamp() >= 23 * 3600
+    ):
+        post(
+            message(
+                f"**{HOST}'s system scan is missing {', '.join(missing)}**\n"
+                f"{m['runs']} runs in a row since {m['since']}, so its findings aren't checked.",
+                [],
+                f"vulnxscan's log is under {NIX}/.",
+            ),
+            "alerts",
+            4,
+            ["warning"],
+        )
+        m["alerted"] = now()
+    state["missing"] = m
+
+
+def nix_scan():
+    """Scan the system closure with vulnxscan, page on new known-exploited
+    findings that no exclusion covers, and record the rest for the summary."""
+    kev = kev_catalog()
+    exclusions = nix_exclusions()
     system = os.path.realpath(SYSTEM)
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    out = TRIAL / day
+    out = NIX / day
     out.mkdir(parents=True, exist_ok=True)
-    row = {"date": day, "system": system}
+    rows, scanners = vulnxscan(system, out)
+    missing = [k for k in NIX_SCANNERS if k not in scanners]
+    findings = nix_findings(rows, scanners, kev, exclusions)
+    report = {
+        "generated": now(),
+        "system": system,
+        "scanners": scanners,
+        "missing": missing,
+        "findings": findings,
+    }
+    write_json(out / "report.json", report)
+    write_json(NIX / "report.json", report)
+    write_nix_metrics(report)
 
-    # vulnix fetches NVD's yearly feeds, which time out often: try twice.
-    # Exit 0 is clean, 2 is vulnerabilities found, anything else an error.
-    for attempt in (1, 2):
-        run = subprocess.run(
-            ["vulnix", "--json", system], capture_output=True, text=True
+    paging = [f for f in findings if f["kev"] and not f["excluded"]]
+    state = read_json(NIX / "alerts.json")
+    if state is None:
+        # First run: one message for what's already there, not a flood
+        state = {"paged": {f["key"]: now() for f in paging}}
+        title = f"**{HOST}'s system closure scanning is live.** "
+        title += (
+            f"{len(paging)} known-exploited findings, not excluded:"
+            if paging
+            else "No known-exploited findings outside the exclusions."
         )
-        if run.returncode in (0, 2):
-            break
-    if run.returncode in (0, 2):
-        found = json.loads(run.stdout or "[]")
-        (out / "vulnix.json").write_text(run.stdout)
-        row["vulnix"] = {
-            "ok": True,
-            "attempts": attempt,
-            "findings": sum(len(d.get("affected_by", [])) for d in found),
-        }
+        post(message(title, [describe_nix(f) for f in paging]), "security")
     else:
-        (out / "vulnix.err").write_text(run.stderr[-20000:])
-        reason = (run.stderr.strip().splitlines() or ["no output"])[-1]
-        row["vulnix"] = {"ok": False, "attempts": attempt, "error": reason[:300]}
+        new = [f for f in paging if f["key"] not in state["paged"]]
+        if new:
+            post(
+                message(
+                    f"**{len(new)} known-exploited vulnerabilities in {HOST}'s system**",
+                    [describe_nix(f) for f in new],
+                    "False alarm? Add it to security/nix-exclusions.toml with a reason.",
+                ),
+                "security",
+                5,
+                ["rotating_light"],
+            )
+        paged = {f["key"]: state["paged"].get(f["key"], now()) for f in paging}
+        if missing:
+            # A finding only the missing scanner reports isn't resolved, and
+            # mustn't page again when that scanner comes back
+            paged = state["paged"] | paged
+        state["paged"] = paged
+    alert_nix_missing(state, missing)
+    write_json(NIX / "alerts.json", state)
 
-    # vulnxscan runs vulnix, Grype and OSV and merges them; it carries on
-    # without any that fail, so record which ones made it into the table
-    with tempfile.TemporaryDirectory(dir=out) as tmp:
-        run = subprocess.run(
-            ["vulnxscan", system, "--out", f"{tmp}/vulns.csv"],
-            capture_output=True,
-            text=True,
-            cwd=tmp,
-        )
-        if run.returncode == 0 and os.path.exists(f"{tmp}/vulns.csv"):
-            os.replace(f"{tmp}/vulns.csv", out / "vulnxscan.csv")
-            with open(out / "vulnxscan.csv", newline="") as f:
-                rows = list(csv.DictReader(f))
-            scanners = [k for k in ("vulnix", "grype", "osv") if rows and k in rows[0]]
-            row["vulnxscan"] = {
-                "ok": True,
-                "findings": len(rows),
-                "scanners": scanners,
-                "by": {k: sum(r.get(k) == "1" for r in rows) for k in scanners},
-            }
-        else:
-            (out / "vulnxscan.err").write_text(run.stderr[-20000:])
-            row["vulnxscan"] = {"ok": False, "error": (run.stderr.strip().splitlines() or ["no output"])[-1][:300]}
-
-    with open(TRIAL / "summary.jsonl", "a") as f:
-        f.write(json.dumps(row, sort_keys=True) + "\n")
-    cutoff = time.time() - TRIAL_DAYS * 86400
-    for d in TRIAL.iterdir():
+    cutoff = time.time() - NIX_DAYS * 86400
+    for d in NIX.iterdir():
         if d.is_dir() and d.stat().st_mtime < cutoff:
-            for f in d.iterdir():
-                f.unlink()
-            d.rmdir()
-    log(json.dumps(row))
+            shutil.rmtree(d)
+    log(
+        f"{len(findings)} system findings, {sum(f['excluded'] for f in findings)} excluded, "
+        f"{len(paging)} known exploited; scanners {', '.join(scanners)}"
+    )
+
+
+def nix_summary_lines():
+    """The weekly summary's system-closure part: counts, then the
+    known-exploited and Critical findings no exclusion covers."""
+    report = read_json(NIX / "report.json")
+    if report is None:
+        return None, []
+    live = [f for f in report["findings"] if not f["excluded"]]
+    counts = ", ".join(f"{sum(f['severity'] == s for f in live)} {s}" for s in SEVERITIES[:3])
+    title = (
+        f"**{HOST}'s system closure** ({counts}; "
+        f"{len(report['findings']) - len(live)} excluded), scanned {report['generated'][:10]}"
+    )
+    if report["missing"]:
+        title += f"\nMissing from the last scan: {', '.join(report['missing'])}"
+    lines = [describe_nix(f) for f in live if f["kev"] or f["severity"] == "Critical"]
+    return title, lines
 
 
 def notify_failure(unit):
@@ -1017,8 +1238,8 @@ def main():
         summary()
     elif len(sys.argv) == 3 and sys.argv[1] == "notify-failure":
         notify_failure(sys.argv[2])
-    elif len(sys.argv) == 2 and sys.argv[1] == "nix-trial":
-        nix_trial()
+    elif len(sys.argv) == 2 and sys.argv[1] == "nix-scan":
+        nix_scan()
     else:
         raise SystemExit(__doc__)
 
