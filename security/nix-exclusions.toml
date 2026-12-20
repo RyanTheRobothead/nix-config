@@ -1,0 +1,150 @@
+# Findings in the NixOS system closure known to be false, so they never page
+# or count in the summary's lists (Phase 6). vulnxscan's scanners match by
+# package name and version: vulnix against NVD's product names, so a Haskell,
+# Ruby or PHP library with the same name as something else matches it; Grype
+# without the distro context or patches that fixed it.
+#
+# An entry needs `id`, `package` (as vulnxscan names it) and `reason`, and
+# may have one of:
+# - neither: covers every version. Only for a finding that no version of
+#   this package can have (another product of the same name, or another
+#   distro's or platform's build).
+# - `fixed`: covers that version and later (compared digit by digit), for a
+#   bug fixed upstream that a scanner still matches.
+# - `versions`: covers exactly those, for a version string the scanner
+#   misread.
+# Anything else fails the scan. Check each one by hand; the first set is
+# from the scanner trial (homelab project, scratch/scanner-trial/findings.md).
+#
+# [[exclude]]
+# id = "CVE-2026-111497"
+# package = "brotli"
+# fixed = "1.2.1"
+# reason = "..."
+
+# Another product with the same name
+
+[[exclude]]
+id = "CVE-2026-27820"
+package = "zlib"
+reason = "Ruby's zlib gem (Zlib::GzipReader), not the zlib C library or Haskell's binding"
+
+[[exclude]]
+id = "CVE-2026-58521"
+package = "cargo"
+reason = "MediaWiki's Cargo extension, not Rust's cargo"
+
+[[exclude]]
+id = "CVE-2026-14363"
+package = "cargo"
+reason = "MediaWiki's Cargo extension, not Rust's cargo"
+
+[[exclude]]
+id = "CVE-2025-47436"
+package = "orc"
+reason = "Apache ORC's LZO decompression, not GStreamer's orc"
+
+[[exclude]]
+id = "CVE-2023-41330"
+package = "snappy"
+reason = "PHP's knplabs/knp-snappy, not Google's snappy"
+
+[[exclude]]
+id = "CVE-2023-28115"
+package = "snappy"
+reason = "PHP's knplabs/knp-snappy, not Google's snappy"
+
+[[exclude]]
+id = "CVE-2022-31321"
+package = "bolt"
+reason = "Bolt CMS, not the Thunderbolt daemon"
+
+[[exclude]]
+id = "CVE-2021-35047"
+package = "network"
+reason = "Fidelis Network and Deception, not Haskell's network library"
+
+[[exclude]]
+id = "CVE-2021-35048"
+package = "network"
+reason = "Fidelis Network and Deception, not Haskell's network library"
+
+[[exclude]]
+id = "CVE-2021-35049"
+package = "network"
+reason = "Fidelis Network and Deception, not Haskell's network library"
+
+[[exclude]]
+id = "CVE-2026-97229"
+package = "ruby"
+reason = "Known exploited, but in GitLab CE/EE (a regular expression issue), not Ruby itself; paged falsely in the trial from 2026-11-04 to 11-29"
+
+# Another distro's or platform's build only
+
+[[exclude]]
+id = "CVE-2022-0543"
+package = "redis"
+reason = "Known exploited, but only in Debian's and Ubuntu's packaging of Redis's Lua; nixpkgs builds upstream's"
+
+[[exclude]]
+id = "CVE-2022-3734"
+package = "redis"
+reason = "Redis's unofficial Windows port only (and disputed)"
+
+# Misread versions: the matched version isn't the package's
+
+[[exclude]]
+id = "CVE-2021-4034"
+package = "polkit"
+versions = ["1.pam"]
+reason = "Known exploited (PwnKit), but '1.pam' is the file polkit-1.pam read as a version; polkit itself has been fixed since 0.120"
+
+[[exclude]]
+id = "CVE-2021-4048"
+package = "lapack"
+versions = ["3"]
+reason = "lapack-3 is nixpkgs' wrapper for the LAPACK interface (OpenBLAS), not LAPACK 3.10.0 or earlier"
+
+[[exclude]]
+id = "CVE-2022-37434"
+package = "zlib"
+versions = ["0.7.1.1"]
+reason = "Haskell's zlib binding 0.7.1.1, not the zlib C library's version"
+
+[[exclude]]
+id = "CVE-2023-45853"
+package = "zlib"
+versions = ["0.7.1.1"]
+reason = "Haskell's zlib binding 0.7.1.1, not the zlib C library's version (and MiniZip only)"
+
+[[exclude]]
+id = "CVE-2002-0059"
+package = "zlib"
+versions = ["0.7.1.1"]
+reason = "Haskell's zlib binding 0.7.1.1; a 2002 bug in zlib C before 1.1.4"
+
+# Fixed upstream
+
+[[exclude]]
+id = "CVE-2026-111497"
+package = "brotli"
+fixed = "1.2.1"
+reason = "Known exploited, but Google's brotli is affected only before 1.2.1. vulnix ignores the vendor, so it probably matches NVD's range for the Go port (andybalholm/brotli, before 1.2.7)"
+
+[[exclude]]
+id = "CVE-2026-8376"
+package = "perl"
+fixed = "5.42.3"
+reason = "Fixed in 5.42.3 (NVD: affected through 5.42.2); 32-bit builds only anyway"
+
+[[exclude]]
+id = "CVE-2024-47175"
+package = "libppd"
+fixed = "2.1.1"
+reason = "Affected through 2.1b1, fixed upstream by 2.1.1"
+
+[[exclude]]
+id = "CVE-2014-9826"
+package = "imagemagick"
+fixed = "7.1.2-35"
+reason = "A 2014 ImageMagick 6 bug; long fixed in 7.1"
