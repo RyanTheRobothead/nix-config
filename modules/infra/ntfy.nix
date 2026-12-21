@@ -56,12 +56,13 @@ in
       auth-default-access = "deny-all";
       enable-login = true;
       require-login = true;
-      # No upstream-base-url: nothing is relayed to ntfy.sh. The only client,
-      # the Android app, keeps its own connection here. An iOS client would
-      # need it back (Apple wakes iOS only through ntfy.sh), ideally with an
-      # ntfy.sh account's upstream-access-token: anonymously, ntfy.sh answered
-      # 429 dozens of times in December 2026, likely as it limits by IPv6
-      # /64, which this host shares with other Linodes.
+      # No upstream-base-url: nothing is relayed to ntfy.sh. The phone's
+      # Android app keeps its own connection here, as does the web app. An
+      # iOS client would need it back (Apple wakes iOS only through ntfy.sh),
+      # ideally with an ntfy.sh account's upstream-access-token: anonymously,
+      # ntfy.sh answered 429 dozens of times in December 2026, from the
+      # Saturday backup's alert bursts or the IPv6 /64 this host shares with
+      # other Linodes.
     };
   };
   services.nginx.virtualHosts."ntfy.ryandlewis.dev" = {
