@@ -40,9 +40,24 @@
       summary = true;
     };
   };
-  # Aegis's run peaked at 1 GB; past this the scan is throttled, not nginx
-  # or ntfy
-  systemd.services.vulnscan-nix.serviceConfig.MemoryHigh = "1.5G";
+  # Aegis's run peaked at 1 GB, without a database update; here the update
+  # unpacks about 4 GB, whose page cache counts too. Past this the scan
+  # reclaims its own memory rather than nginx's or ntfy's. On this
+  # internet-facing host the scanners, which parse feeds from NVD, OSV, CISA
+  # and Anchore, also get more hardening than vulnscan-nix.nix gives Aegis.
+  systemd.services.vulnscan-nix.serviceConfig = {
+    MemoryHigh = "1.5G";
+    LockPersonality = true;
+    ProtectClock = true;
+    ProtectControlGroups = true;
+    ProtectHostname = true;
+    ProtectKernelLogs = true;
+    ProtectKernelModules = true;
+    ProtectKernelTunables = true;
+    RestrictNamespaces = true;
+    RestrictRealtime = true;
+    RestrictSUIDSGID = true;
+  };
 
   sops.secrets.tailscale_authkey.sopsFile = ../../secrets/sleeperservice/host.yaml;
   sops.secrets.luckierdodge_password_hash = {

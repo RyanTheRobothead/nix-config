@@ -949,8 +949,9 @@ NIX_CSV = os.environ.get("VULNSCAN_NIX_CSV")
 # to the summary's counts only
 NIX_SCANNERS = ["vulnix", "grype", "osv"]
 # Update Grype's database before the closure scan: set on hosts without the
-# image scan, which otherwise keeps it current
-NIX_GRYPE_UPDATE = os.environ.get("VULNSCAN_NIX_GRYPE_UPDATE")
+# image scan, which otherwise keeps it current. A dry run with it set updates
+# whichever cache GRYPE_DB_CACHE_DIR names, so give a dry run its own.
+NIX_GRYPE_UPDATE = os.environ.get("VULNSCAN_NIX_GRYPE_UPDATE") == "1"
 # vulnxscan carries on without a scanner that fails (vulnix, when NVD is
 # slow): alert once one has been missing this many runs, then daily
 NIX_MISSING_ALERT_RUNS = 2
@@ -974,6 +975,24 @@ def kev_catalog():
     if "CVE-2021-44228" not in ids:
         raise SystemExit("CISA's KEV catalog has no Log4Shell entry; its format has changed")
     return ids
+
+
+def update_grype_db():
+    """Update Grype's database for the closure scan. If the update fails
+    twice but a database is already there, scan with it: Grype itself fails
+    the scan (and so the unit) once it is older than its 5-day limit."""
+    for attempt in (1, 2):
+        run = subprocess.run(["grype", "db", "update"], capture_output=True, text=True, env=TOOL_ENV)
+        if run.returncode == 0:
+            return
+        reason = (run.stderr or run.stdout).strip().splitlines()[-1:] or ["no output"]
+        log(f"grype db update failed ({run.returncode}): {reason[0]}")
+        if attempt == 1:
+            time.sleep(30)
+    status = subprocess.run(["grype", "db", "status"], capture_output=True, env=TOOL_ENV)
+    if status.returncode != 0:
+        raise SystemExit("can't update Grype's database, and there is none to scan with")
+    log("scanning with the database already there")
 
 
 def nix_exclusions():
@@ -1179,7 +1198,7 @@ def nix_scan():
     out = NIX / day
     out.mkdir(parents=True, exist_ok=True)
     if NIX_GRYPE_UPDATE and not NIX_CSV:
-        subprocess.run(["grype", "-q", "db", "update"], check=True, env=TOOL_ENV)
+        update_grype_db()
     rows, scanners = vulnxscan(system, out)
     missing = [k for k in NIX_SCANNERS if k not in scanners]
     findings = nix_findings(rows, scanners, kev, exclusions)
