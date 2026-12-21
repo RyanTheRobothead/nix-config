@@ -15,6 +15,7 @@
     ../../modules/infra/smokeping.nix
     ../../modules/infra/librespeed.nix
     ../../modules/infra/backup.nix
+    ../../modules/nixos/vulnscan-nix.nix
   ];
 
   networking.hostName = "sleeperservice";
@@ -26,6 +27,37 @@
       size = 2048;
     }
   ];
+
+  # Scan this host's closure daily (vulnscan-nix.nix). After the 03:40
+  # upgrade and its 03:30-05:00 reboot window, so a reboot can't cut a run
+  # short; nothing else here keeps Grype's database current. The token is
+  # declared with ntfy's others (modules/infra/ntfy.nix).
+  local.vulnscan = {
+    ntfyTokenSecret = "ntfy_token_sleeperservice";
+    nix = {
+      startAt = "*-*-* 05:30:00";
+      updateGrypeDb = true;
+      summary = true;
+    };
+  };
+  # Aegis's run peaked at 1 GB, without a database update; here the update
+  # unpacks about 4 GB, whose page cache counts too. Past this the scan
+  # reclaims its own memory rather than nginx's or ntfy's. On this
+  # internet-facing host the scanners, which parse feeds from NVD, OSV, CISA
+  # and Anchore, also get more hardening than vulnscan-nix.nix gives Aegis.
+  systemd.services.vulnscan-nix.serviceConfig = {
+    MemoryHigh = "1.5G";
+    LockPersonality = true;
+    ProtectClock = true;
+    ProtectControlGroups = true;
+    ProtectHostname = true;
+    ProtectKernelLogs = true;
+    ProtectKernelModules = true;
+    ProtectKernelTunables = true;
+    RestrictNamespaces = true;
+    RestrictRealtime = true;
+    RestrictSUIDSGID = true;
+  };
 
   sops.secrets.tailscale_authkey.sopsFile = ../../secrets/sleeperservice/host.yaml;
   sops.secrets.luckierdodge_password_hash = {

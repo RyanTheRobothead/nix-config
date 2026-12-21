@@ -17,6 +17,9 @@
 # against security/ca-denylist.toml along with the runtimes that carry their
 # own roots; security/fix-watch.toml says when a fix lands for something that
 # had none. Both report through the same scan.
+#
+# The system closure's own scan, the vulnscan user and the settings these
+# units share are in vulnscan-nix.nix, which other hosts import alone.
 {
   config,
   lib,
@@ -57,10 +60,7 @@ let
     + builtins.readFile ./vulnscan-inventory.sh;
   };
 
-  scanner = pkgs.writers.writePython3Bin "vulnscan-scan" {
-    # Line length is left to the formatter's judgement
-    flakeIgnore = [ "E501" ];
-  } (builtins.readFile ./vulnscan-scan.py);
+  scanner = config.local.vulnscan.scanner;
 
   # Syft captures these files' contents with each SBOM, for the trust check
   syftConfig = pkgs.writeText "vulnscan-syft.json" (
@@ -78,64 +78,37 @@ let
     }
   );
 
-  # Shared by the scan, summary and failure units
-  scanEnvironment = {
-    VULNSCAN_HOST = "aegis";
-    VULNSCAN_KEV_FIXTURE = "${../../security/testdata/log4j-kev.cdx.json}";
-    VULNSCAN_TRUST_FIXTURE = "${../../security/testdata/emsign-g3.pem}";
-    VULNSCAN_SYFT_CONFIG = "${syftConfig}";
-    VULNSCAN_CA_DENYLIST = "${../../security/ca-denylist.toml}";
-    VULNSCAN_FIX_WATCH = "${../../security/fix-watch.toml}";
-    VULNSCAN_NTFY_URL = "https://ntfy.ryandlewis.dev";
-    VULNSCAN_NTFY_TOKEN_FILE = "%d/ntfy-token";
-    GRYPE_DB_CACHE_DIR = "/var/cache/vulnscan/grype";
-    # Syft unpacks whole images here; immich's are several GB
-    TMPDIR = "/var/cache/vulnscan/tmp";
-  };
-
-  scanHardening = {
-    User = "vulnscan";
-    Group = "vulnscan";
-    LoadCredential = "ntfy-token:${config.sops.secrets.ntfy_token_aegis.path}";
-    CapabilityBoundingSet = [ "" ];
-    NoNewPrivileges = true;
-    PrivateDevices = true;
-    PrivateTmp = true;
-    ProtectHome = true;
-    ProtectSystem = "strict";
-    ReadWritePaths = [
-      "/var/lib/vulnscan"
-      "/var/cache/vulnscan"
-    ];
-    RestrictAddressFamilies = [
-      "AF_INET"
-      "AF_INET6"
-      # The nix daemon, for sbomnix
-      "AF_UNIX"
-    ];
-    SystemCallArchitectures = "native";
-    UMask = "0027";
-  };
+  # Shared by the scan and summary units: the closure scan's
+  # (vulnscan-nix.nix), and the image scan's below
+  scanEnvironment = config.local.vulnscan.environment;
+  scanHardening = config.local.vulnscan.serviceConfig;
 
   # Aegis's tailnet addresses, the only place the Cerberus key is accepted from
   aegisTailnet = "100.117.195.49,fd7a:115c:a1e0::b537:c331";
   cerberusKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMfi/JK1Lq3YIqUaCJ85LjzMC5oIgDiriyBf+QwTyiGD vulnscan@aegis";
 in
 {
+  imports = [ ./vulnscan-nix.nix ];
+
+  # The closure scan's settings are vulnscan-nix.nix's; these are the image
+  # scan's additions
+  local.vulnscan = {
+    ntfyTokenSecret = "ntfy_token_aegis";
+    environment = {
+      VULNSCAN_KEV_FIXTURE = "${../../security/testdata/log4j-kev.cdx.json}";
+      VULNSCAN_TRUST_FIXTURE = "${../../security/testdata/emsign-g3.pem}";
+      VULNSCAN_SYFT_CONFIG = "${syftConfig}";
+      VULNSCAN_CA_DENYLIST = "${../../security/ca-denylist.toml}";
+      VULNSCAN_FIX_WATCH = "${../../security/fix-watch.toml}";
+    };
+  };
+
   assertions = [
     {
       assertion = !lib.hasInfix "\"" inventoryCommand;
       message = "vulnscan: the inventory command must not contain double quotes; it is embedded in authorized_keys";
     }
   ];
-
-  users.users.vulnscan = {
-    isSystemUser = true;
-    group = "vulnscan";
-  };
-  users.groups.vulnscan = { };
-  # Read the reports and inventories without sudo
-  users.users.luckierdodge.extraGroups = [ "vulnscan" ];
 
   environment.systemPackages = [ inventory ];
   environment.etc."vulnscan/exposure.json".text = builtins.toJSON (
@@ -146,31 +119,20 @@ in
     restrict,from="${aegisTailnet}",command="${inventoryCommand}" ${cerberusKey}
   '';
 
-  # The root unit and the vulnscan units share these, so systemd's
-  # StateDirectory, which would chown them to each unit's user, isn't used.
-  # Whatever root writes into is root's: the scanners parse untrusted images,
-  # and a compromised vulnscan must not be able to plant a symlink root then
-  # writes through. vulnscan reads everything and writes only its own files
-  # in inventory/, which is sticky so it can't replace root's.
+  # As in vulnscan-nix.nix, whatever root writes into is root's: vulnscan
+  # reads everything and writes only its own files in inventory/, which is
+  # sticky so it can't replace root's. The images are re-saved from Docker
+  # if lost.
   systemd.tmpfiles.rules = [
-    "d /var/lib/vulnscan 0750 root vulnscan -"
     "d /var/lib/vulnscan/inventory 1770 root vulnscan -"
-    # Outside restic's paths: the images are re-saved from Docker if lost
-    "d /var/cache/vulnscan 0750 root vulnscan -"
     "d /var/cache/vulnscan/images 0750 root vulnscan -"
     # The scanners' own: root never writes here
     "d /var/lib/vulnscan/sbom 0750 vulnscan vulnscan -"
     "d /var/lib/vulnscan/results 0750 vulnscan vulnscan -"
     "d /var/lib/vulnscan/report 0750 vulnscan vulnscan -"
-    "d /var/lib/vulnscan/metrics 0750 vulnscan vulnscan -"
-    "d /var/cache/vulnscan/grype 0750 vulnscan vulnscan -"
-    "d /var/cache/vulnscan/tmp 0750 vulnscan vulnscan -"
-    "d /var/lib/vulnscan/nix 0750 vulnscan vulnscan -"
     # The scanner trial's records (2026-10-22 to 2026-12-19), decided and
     # copied to the homelab project; drop this line once it has run
     "R /var/lib/vulnscan/trial"
-    # vulnix keeps its NVD data under $HOME/.cache
-    "d /var/cache/vulnscan/home 0750 vulnscan vulnscan -"
   ];
 
   sops.secrets.vulnscan_cerberus_ssh_key = {
@@ -296,53 +258,6 @@ in
     };
   };
   systemd.timers.vulnscan-summary.timerConfig.Persistent = true;
-
-  # The system closure, with vulnxscan (vulnix, Grype and OSV), chosen after a
-  # trial from 2026-10-22 to 2026-12-19: vulnix alone failed outright when NVD
-  # was slow and added nothing vulnxscan doesn't. Pages only on known-exploited
-  # findings that security/nix-exclusions.toml doesn't cover.
-  systemd.services.vulnscan-nix = {
-    description = "Scan the system closure for vulnerabilities";
-    onFailure = [ "vulnscan-notify-failure@%n.service" ];
-    wants = [ "network-online.target" ];
-    # Aegis resolves through MagicDNS: a catch-up run at boot needs it for
-    # CISA's catalog, NVD and osv.dev
-    after = [
-      "network-online.target"
-      "tailscaled.service"
-    ];
-    startAt = "*-*-* 03:00:00";
-    path = [
-      pkgs.vulnix
-      pkgs.sbomnix
-      pkgs.grype
-      config.nix.package
-    ];
-    environment = scanEnvironment // {
-      HOME = "/var/cache/vulnscan/home";
-      VULNSCAN_NIX_EXCLUSIONS = "${../../security/nix-exclusions.toml}";
-    };
-    serviceConfig = scanHardening // {
-      Type = "oneshot";
-      ExecStart = "${lib.getExe scanner} nix-scan";
-      Nice = 19;
-      IOSchedulingClass = "idle";
-      # NVD's feeds can crawl
-      TimeoutStartSec = "3h";
-    };
-  };
-  systemd.timers.vulnscan-nix.timerConfig.Persistent = true;
-
-  systemd.services."vulnscan-notify-failure@" = {
-    description = "Report that %i failed";
-    wants = [ "network-online.target" ];
-    after = [ "network-online.target" ];
-    environment = scanEnvironment;
-    serviceConfig = scanHardening // {
-      Type = "oneshot";
-      ExecStart = "${lib.getExe scanner} notify-failure %i";
-    };
-  };
 
   # Compose deploys aren't switches, so watch for containers starting instead.
   # Inventory once at startup to catch anything started while this was down.

@@ -40,6 +40,11 @@ package = "cargo"
 reason = "MediaWiki's Cargo extension, not Rust's cargo"
 
 [[exclude]]
+id = "CVE-2023-44487"
+package = "contour"
+reason = "Project Contour, the Kubernetes ingress (HTTP/2 Rapid Reset); the closure's contour is the Contour terminal emulator's terminfo files (SleeperService, 2026-12-21)"
+
+[[exclude]]
 id = "CVE-2025-47436"
 package = "orc"
 reason = "Apache ORC's LZO decompression, not GStreamer's orc"
