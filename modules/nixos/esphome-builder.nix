@@ -30,7 +30,7 @@ in
     image = lib.mkOption {
       type = lib.types.str;
       # renovate: datasource=docker depName=esphome/esphome
-      default = "esphome/esphome:2026.12.1";
+      default = "esphome/esphome:2026.12.2";
       description = ''
         ESPHome image; it bundles esphome-device-builder. The builder compiles
         with whatever ESPHome version the sender asks for (cached as a venv in
