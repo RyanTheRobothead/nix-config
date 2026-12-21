@@ -4,6 +4,7 @@
   vulnscan-scan summary           post the weekly summary
   vulnscan-scan notify-failure U  post that unit U failed
   vulnscan-scan nix-scan          scan the system closure with vulnxscan, alert
+  vulnscan-scan nix-summary       post the weekly summary of the closure alone
 
 Reads the inventories vulnscan-inventory writes. Image SBOMs come from the
 saved archive for this host's images and from the registry, by digest, for
@@ -23,7 +24,8 @@ finding pages when it is in CISA's KEV catalog and security/nix-exclusions.toml
 doesn't cover it; the weekly summary lists those and the Critical ones. The
 scanners match by name and version, and on 2026-12-19 every KEV match in the
 closure was false, so nothing else pages. A scanner missing from vulnxscan's
-output two runs in a row alerts.
+output two runs in a row alerts. A host without the image scan (SleeperService)
+runs only nix-scan, updating Grype's database itself, and nix-summary.
 
 Alerts go to ntfy on SleeperService: pages and trust findings to `security`,
 summaries to `digest`, unit failures and containers left a day without an
@@ -946,6 +948,9 @@ NIX_CSV = os.environ.get("VULNSCAN_NIX_CSV")
 # OSV's rows carry OSV-* IDs, never CVEs, so they can't match KEV; OSV adds
 # to the summary's counts only
 NIX_SCANNERS = ["vulnix", "grype", "osv"]
+# Update Grype's database before the closure scan: set on hosts without the
+# image scan, which otherwise keeps it current
+NIX_GRYPE_UPDATE = os.environ.get("VULNSCAN_NIX_GRYPE_UPDATE")
 # vulnxscan carries on without a scanner that fails (vulnix, when NVD is
 # slow): alert once one has been missing this many runs, then daily
 NIX_MISSING_ALERT_RUNS = 2
@@ -1173,6 +1178,8 @@ def nix_scan():
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     out = NIX / day
     out.mkdir(parents=True, exist_ok=True)
+    if NIX_GRYPE_UPDATE and not NIX_CSV:
+        subprocess.run(["grype", "-q", "db", "update"], check=True, env=TOOL_ENV)
     rows, scanners = vulnxscan(system, out)
     missing = [k for k in NIX_SCANNERS if k not in scanners]
     findings = nix_findings(rows, scanners, kev, exclusions)
@@ -1257,6 +1264,15 @@ def nix_summary_lines():
     return title, lines
 
 
+def nix_summary():
+    """The weekly summary on a host without the image scan: the system
+    closure's message alone."""
+    title, lines = nix_summary_lines()
+    if title is None:
+        raise SystemExit("no system closure report yet; has vulnscan-nix run?")
+    post(message(title, lines, report=NIX / "report.json"), "digest")
+
+
 def notify_failure(unit):
     post(
         {"title": f"vulnscan: {unit} failed on {HOST}", "body": f"See `journalctl -u {unit}`."},
@@ -1282,6 +1298,8 @@ def main():
         notify_failure(sys.argv[2])
     elif len(sys.argv) == 2 and sys.argv[1] == "nix-scan":
         nix_scan()
+    elif len(sys.argv) == 2 and sys.argv[1] == "nix-summary":
+        nix_summary()
     else:
         raise SystemExit(__doc__)
 

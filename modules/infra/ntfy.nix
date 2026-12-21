@@ -17,6 +17,10 @@ let
     "aegis:security:wo"
     "aegis:updates:wo"
     "aegis:digest:wo"
+    # vulnscan's closure scan on SleeperService itself (hosts/sleeperservice)
+    "sleeperservice:alerts:wo"
+    "sleeperservice:security:wo"
+    "sleeperservice:digest:wo"
   ];
 in
 {
@@ -30,15 +34,16 @@ in
         ntfy_sender_hash = { };
         ntfy_token_gatus = { };
         ntfy_token_aegis = { };
+        ntfy_token_sleeperservice = { };
       };
 
   # Single-quoted: bcrypt hashes are full of $, which systemd would expand.
   # A changed user, grant or token restarts ntfy.
   sops.templates."ntfy-env".restartUnits = [ "ntfy-sh.service" ];
   sops.templates."ntfy-env".content = ''
-    NTFY_AUTH_USERS='luckierdodge:${config.sops.placeholder.ntfy_luckierdodge_hash}:user,gatus:${config.sops.placeholder.ntfy_sender_hash}:user,aegis:${config.sops.placeholder.ntfy_sender_hash}:user'
+    NTFY_AUTH_USERS='luckierdodge:${config.sops.placeholder.ntfy_luckierdodge_hash}:user,gatus:${config.sops.placeholder.ntfy_sender_hash}:user,aegis:${config.sops.placeholder.ntfy_sender_hash}:user,sleeperservice:${config.sops.placeholder.ntfy_sender_hash}:user'
     NTFY_AUTH_ACCESS='${builtins.concatStringsSep "," access}'
-    NTFY_AUTH_TOKENS='gatus:${config.sops.placeholder.ntfy_token_gatus}:gatus,aegis:${config.sops.placeholder.ntfy_token_aegis}:aegis'
+    NTFY_AUTH_TOKENS='gatus:${config.sops.placeholder.ntfy_token_gatus}:gatus,aegis:${config.sops.placeholder.ntfy_token_aegis}:aegis,sleeperservice:${config.sops.placeholder.ntfy_token_sleeperservice}:sleeperservice'
   '';
 
   services.ntfy-sh = {
