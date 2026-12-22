@@ -284,92 +284,6 @@ pane size=2 borderless=true {
 SESSION_ENV = ("ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID")
 
 
-SHELLS = {"sh", "bash", "zsh", "fish", "nu", "dash", "ksh", "mksh", "tcsh", "csh", "xonsh", "elvish"}
-
-
-def _bare_shell(argv: list[str]) -> bool:
-    """A shell at its prompt: argv[0] is a shell and the rest are only flags, so
-    not `bash ./run.sh` or `zsh -c "make watch"`."""
-    if not argv or "-c" in argv[1:]:
-        return False
-    exe = os.path.basename(argv[0]).lstrip("-")
-    login = os.path.basename(os.environ.get("SHELL", ""))
-    return (exe in SHELLS or (bool(login) and exe == login)) and all(a.startswith("-") for a in argv[1:])
-
-
-def _show(argv: list[str]) -> str:
-    s = " ".join([os.path.basename(argv[0]), *argv[1:]])
-    return s if len(s) <= 40 else s[:39] + "…"
-
-
-def _in_dir(path: object, roots: set[str]) -> bool:
-    """Whether path is inside one of roots, also once they are deleted (Linux
-    shows a removed cwd as "<path> (deleted)")."""
-    return isinstance(path, str) and any(
-        path in (r, r + " (deleted)") or path.startswith(r + "/") for r in roots
-    )
-
-
-def _pane_procs(session: str, panes: set[str]) -> tuple[list[list[str]], set[str]] | None:
-    """What runs in these panes of a zellij session, from /proc: zellij reports only
-    a pane's foreground process, and closing the tab kills its background and stopped
-    jobs too. A pane's processes carry ZELLIJ_SESSION_NAME and ZELLIJ_PANE_ID in their
-    environment; their descendants count as well (a job that cleared its environment,
-    or sudo, whose environment can't be read). Returns the command lines of those that
-    aren't bare shells or proj's own ancestors, and the pane ids seen; None where
-    there is no /proc."""
-    proc = Path("/proc")
-    if not (proc / "self").exists():
-        return None
-    session_var = f"ZELLIJ_SESSION_NAME={session}".encode()
-    table: dict[int, tuple[int, list[str], str | None]] = {}  # pid: (ppid, argv, its pane)
-    for d in proc.iterdir():
-        if not d.name.isdigit():
-            continue
-        try:
-            ppid = int((d / "stat").read_text().rsplit(")", 1)[1].split()[1])
-            argv = [a.decode(errors="replace") for a in (d / "cmdline").read_bytes().split(b"\0") if a]
-        except (OSError, ValueError, IndexError):
-            continue
-        pane = None
-        try:
-            env = (d / "environ").read_bytes().split(b"\0")
-            if session_var in env:
-                pane = next((e[15:].decode() for e in env if e.startswith(b"ZELLIJ_PANE_ID=")), None)
-        except OSError:
-            pass
-        table[int(d.name)] = (ppid, argv, pane if pane in panes else None)
-    mine, pid = set(), os.getpid()
-    while pid in table and pid not in mine:
-        mine.add(pid)
-        pid = table[pid][0]
-    in_pane: dict[int, bool] = {}
-
-    def started_in_pane(pid: int) -> bool:
-        chain = []
-        while pid in table and pid not in in_pane and table[pid][2] is None:
-            chain.append(pid)
-            pid = table[pid][0]
-        found = in_pane.get(pid, pid in table and table[pid][2] is not None)
-        for c in chain:
-            in_pane[c] = found
-        return found
-
-    busy = [argv for pid, (_, argv, _) in table.items()
-            if argv and pid not in mine and not _bare_shell(argv) and started_in_pane(pid)]
-    return busy, {pane for _, _, pane in table.values() if pane is not None}
-
-
-@dataclass
-class TabPlan:
-    """What to do about a removed worktree's tab: close tab_id, whose terminal
-    panes are panes, or (tab_id None) say why not, if anything."""
-
-    tab_id: int | None = None
-    panes: frozenset = frozenset()
-    why: str = ""
-
-
 def kdl_str(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -380,7 +294,7 @@ class Zellij:
     Sessions are named after project slugs, but a name alone doesn't make a session
     proj's: the user may have made one by hand. A registry in the state directory
     records the sessions proj started and the project each belongs to; only those
-    are ever renamed, deleted or given tabs.
+    are ever renamed or deleted.
     """
 
     def __init__(self, cfg: Config):
@@ -390,7 +304,7 @@ class Zellij:
         self._snap: dict[str, str] | None = None
         self._registry: dict | None = None
 
-    def _run(self, *args: str, detach_env: bool = False, timeout: float | None = None) -> subprocess.CompletedProcess:
+    def _run(self, *args: str, detach_env: bool = False) -> subprocess.CompletedProcess:
         env = None
         if detach_env:
             # A server started from inside a session must not think it is nested.
@@ -398,9 +312,7 @@ class Zellij:
         if args[:1] != ("list-sessions",):
             self._snap = None
         try:
-            return subprocess.run(["zellij", *args], capture_output=True, text=True, env=env, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            return subprocess.CompletedProcess(["zellij", *args], 124, "", f"no answer in {timeout:g}s")
+            return subprocess.run(["zellij", *args], capture_output=True, text=True, env=env)
         except OSError as e:
             return subprocess.CompletedProcess(["zellij", *args], 127, "", str(e))
 
@@ -429,79 +341,6 @@ class Zellij:
     @staticmethod
     def current() -> str | None:
         return os.environ.get("ZELLIJ_SESSION_NAME") if "ZELLIJ" in os.environ else None
-
-    def tabs(self, name: str) -> list[str]:
-        r = self._run("--session", name, "action", "query-tab-names")
-        return r.stdout.splitlines() if r.returncode == 0 else []
-
-    def _list(self, name: str, what: str) -> list[dict] | None:
-        """`list-tabs` or `list-panes` as JSON; None if this zellij can't."""
-        r = self._run("--session", name, "action", what, "--all", "--json", timeout=10)
-        if r.returncode != 0:
-            return None
-        try:
-            data = json.loads(r.stdout)
-        except ValueError:
-            return None
-        if not isinstance(data, list) or not all(isinstance(d, dict) for d in data):
-            return None
-        return data
-
-    def worktree_tab(self, name: str, tab: str, wt: Path) -> TabPlan:
-        """Whether worktree wt's tab can be closed without losing anything: the
-        one tab named after it whose terminals are all inside it, all idle shells
-        or exited, with no jobs running in them, not the tab proj runs in and not
-        the session's last. Asked before the worktree is removed
-        and again after, when it must give the same tab and panes."""
-        tabs, panes = self._list(name, "list-tabs"), self._list(name, "list-panes")
-        if tabs is None or panes is None:
-            return TabPlan(why=f"tab {tab} may still be open; close it yourself")
-        roots = {str(wt), str(wt.resolve())}
-        terminals: dict[object, list[dict]] = {}
-        for pane in panes:
-            if not pane.get("is_plugin"):
-                terminals.setdefault(pane.get("tab_id"), []).append(pane)
-        named = [t for t in tabs if t.get("name") == tab]
-        # A tab of the same name elsewhere (the project tab, when the slug is the
-        # worktree's name) is not the worktree's.
-        mine = [t for t in named if all(_in_dir(p.get("pane_cwd"), roots) for p in terminals.get(t.get("tab_id"), []))]
-        if not mine:
-            return TabPlan(why=f"tab {tab} has a pane outside the worktree; left it open" if named else "")
-        if len(mine) > 1:
-            return TabPlan(why=f"{len(mine)} tabs named {tab} look like the worktree's; left them open")
-        tab_id, own = mine[0].get("tab_id"), terminals.get(mine[0].get("tab_id"), [])
-        if not isinstance(tab_id, int):
-            return TabPlan(why=f"tab {tab} may still be open; close it yourself")
-        if self.current() == name and any(str(p.get("id")) == os.environ.get("ZELLIJ_PANE_ID") for p in own):
-            return TabPlan(why=f"tab {tab} is the one proj is running in; close it yourself")
-        busy = set()
-        for p in own:
-            cmd = p.get("pane_command")
-            argv = cmd.split() if isinstance(cmd, str) else []
-            if not p.get("exited") and not _bare_shell(argv):
-                busy.add(_show(argv) if argv else "an unknown command")
-        if busy:
-            return TabPlan(why=f"tab {tab} is still running {', '.join(sorted(busy))}; close it yourself")
-        live_panes = {str(p.get("id")) for p in own if not p.get("exited")}
-        scan = _pane_procs(name, live_panes) if live_panes else ([], set())
-        if scan is None or not live_panes <= scan[1]:
-            # Without /proc, in another pid namespace, or after a rename (the panes
-            # keep the old session name), a pane's processes can't be seen.
-            return TabPlan(why=f"can't see what runs in tab {tab}, so it's left open; close it yourself")
-        if scan[0]:
-            shown = ", ".join(sorted({_show(a) for a in scan[0]}))
-            return TabPlan(why=f"tab {tab} is left open: {shown} still running in it; close it yourself")
-        if len(tabs) == 1:
-            return TabPlan(why=f"tab {tab} is the session's only tab; close it yourself")
-        return TabPlan(tab_id, frozenset(str(p.get("id")) for p in own))
-
-    def close_tab(self, name: str, tab_id: int) -> bool | None:
-        """Close a tab by id: whether it's gone, None if that can't be told.
-        close-tab-by-id succeeds for an unknown id, hence the check."""
-        if self._run("--session", name, "action", "close-tab-by-id", str(tab_id), timeout=10).returncode != 0:
-            return False
-        tabs = self._list(name, "list-tabs")
-        return None if tabs is None else all(t.get("tab_id") != tab_id for t in tabs)
 
     # which are proj's ---------------------------------------------------
 
@@ -693,12 +532,9 @@ class Project:
     def session(self) -> str:
         return self.slug
 
-    def names(self) -> list[str]:
-        return [str(e["name"]) for e in self.repos if isinstance(e, dict) and e.get("name")]
-
     def zellij_layout(self) -> Path:
-        """The project's own zellij.kdl, else a generated layout: a tab for the
-        project directory, then one per worktree."""
+        """The project's own zellij.kdl, else a generated layout: one tab, in the
+        project directory. Worktree tabs are opened on demand (zsh `pt`)."""
         own = self.path / "zellij.kdl"
         if own.exists():
             return own
@@ -709,9 +545,6 @@ class Project:
             lines += [f"        {l}" if l.strip() else "" for l in template.strip().splitlines()]
             lines.append("    }")
         lines.append(f"    tab name={kdl_str(self.slug)} focus=true")
-        for name in self.names():
-            rel = f"{self.cfg.worktree_dir}/{name}"
-            lines.append(f"    tab name={kdl_str(name)} cwd={kdl_str(rel)}")
         lines.append("}")
         cache = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "proj" / "zellij"
         cache.mkdir(parents=True, exist_ok=True)
@@ -1018,25 +851,13 @@ def cmd_add_repo(ws: Workspace, args) -> None:
     p.save()
     changed = p.write_generated()
     ws.commit([p.readme, *changed], f"proj: {p.slug}: add {wt.name}")
-    state = ws.zellij.mine(p.session, p.path)
-    if state == "live":
-        if ws.zellij.action(p.session, "new-tab", "--name", wt.name, "--cwd", str(wt), "--no-focus"):
-            info(f"{p.slug}: opened tab {wt.name} in zellij session {p.session}")
-    elif state == "exited":
-        info(f"{p.slug}: zellij session {p.session} gets a tab for {wt.name} when proj session resurrects it")
     print(wt)
 
 
 def _remove_repo(ws: Workspace, p: Project, name: str, force: bool, verb: str) -> None:
     entry = p.entry(name)
-    wt = p.worktree_path(name)
-    if entry is None and not wt.exists():
+    if entry is None and not p.worktree_path(name).exists():
         raise ProjError(f"{p.slug} has no repo named {name}")
-    z = ws.zellij
-    live = z.mine(p.session, p.path) == "live"
-    # The tab is judged while the worktree exists, and again once it's gone: in
-    # between, a command can start in it, or it can close and its id be reused.
-    before = z.worktree_tab(p.session, name, wt) if live else TabPlan()
     ws.remove_worktree(p, name, force)
     if entry is not None:
         p.repos.remove(entry)
@@ -1044,21 +865,6 @@ def _remove_repo(ws: Workspace, p: Project, name: str, force: bool, verb: str) -
     changed = p.write_generated()
     ws.commit([p.readme, *changed], f"proj: {p.slug}: {verb} {name}")
     info(f"{p.slug}: removed worktree {name} (its branch is kept)")
-    plan = before
-    if before.tab_id is not None:
-        plan = z.worktree_tab(p.session, name, wt)
-        if plan.tab_id is not None and (plan.tab_id, plan.panes) != (before.tab_id, before.panes):
-            plan = TabPlan(why=f"tab {name} changed while the worktree was removed; left it open")
-    if plan.tab_id is not None:
-        closed = z.close_tab(p.session, plan.tab_id)
-        if closed:
-            info(f"{p.slug}: closed tab {name} in zellij session {p.session}")
-        elif closed is None:
-            info(f"{p.slug}: zellij session {p.session}: asked it to close tab {name}, but couldn't check")
-        else:
-            warn(f"zellij session {p.session}: could not close tab {name}; close it yourself")
-    elif plan.why:
-        info(f"{p.slug}: zellij session {p.session}: {plan.why}")
 
 
 def cmd_rm_repo(ws: Workspace, args) -> None:
@@ -1484,19 +1290,13 @@ def cmd_session(ws: Workspace, args) -> None:
         z.start(name, p.zellij_layout(), p.path)
         z.record(name, p.path)
         info(f"Started zellij session {name}")
-    elif state == "exited" and (owner or args.detach or z.inside()):
-        # `zellij attach` would resurrect it in the foreground, but proj's own
-        # sessions first get tabs for worktrees added since it was saved.
+    elif state == "exited" and (args.detach or z.inside()):
+        # `zellij attach` resurrects a saved session in the foreground; -d and
+        # switch-session need it running in the background first.
         z.start(name, None, p.path)
         info(f"Resurrected zellij session {name}")
-        if owner:
-            have = set(z.tabs(name))
-            for wt_name in p.names():
-                wt = p.worktree_path(wt_name)
-                if wt_name not in have and wt.is_dir():
-                    z.action(name, "new-tab", "--name", wt_name, "--cwd", str(wt), "--no-focus")
     if state and not owner:
-        warn(f"zellij session {name} wasn't started by proj; proj won't rename, delete or add tabs to it")
+        warn(f"zellij session {name} wasn't started by proj; proj won't rename or delete it")
     if args.detach:
         print(name)
     elif z.current() == name:
@@ -1599,7 +1399,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add(
         "session", cmd_session,
         "attach to a project's zellij session (switch to it from inside zellij), starting it "
-        "with a tab per worktree, or the project's own zellij.kdl, if it isn't running",
+        "with one tab in the project directory, or the project's own zellij.kdl, if it isn't running",
         aliases=["z"],
     )
     sp.add_argument("project", nargs="?")
