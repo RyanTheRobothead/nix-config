@@ -87,6 +87,29 @@ let
         warden = "/alive";
       };
 
+  # The redirect-only domains, apex and www: each answers 301 with a valid
+  # certificate from whichever proxy DNS points at (SWAG on Cerberus, then
+  # nginx here from Phase 2 batch 3). They don't touch Aegis, so the backup
+  # window doesn't apply.
+  redirects =
+    map
+      (
+        domain:
+        check "public" domain "https://${domain}/" [
+          "[STATUS] == 301"
+          "[CERTIFICATE_EXPIRATION] > 336h"
+        ]
+        // {
+          client.ignore-redirect = true;
+        }
+      )
+      [
+        "robothead.dev"
+        "www.robothead.dev"
+        "luckierdodge.dev"
+        "www.luckierdodge.dev"
+      ];
+
   # Cerberus until it is decommissioned in Phase 2: its side services
   # (Smokeping, LibreSpeed) are stopped and run here, so only SWAG is left.
   cerberus = [
@@ -165,7 +188,7 @@ in
           send-on-resolved = true;
         };
       };
-      endpoints = map duringAegisBackup (aegis ++ public) ++ cerberus ++ home ++ self;
+      endpoints = map duringAegisBackup (aegis ++ public) ++ redirects ++ cerberus ++ home ++ self;
     };
   };
 
