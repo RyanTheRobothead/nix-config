@@ -231,7 +231,12 @@ ZELLIJ=0 on_tty "$PROJ_BIN" session zeta >/dev/null || fail "switch without a se
 [ "$(grep -c 'switch-session zeta' "$ZJ_LOG")" = 2 ] || fail "nested attach when ZELLIJ_SESSION_NAME is unset"
 ZELLIJ=0 ZELLIJ_SESSION_NAME=zeta says 'Already in' on_tty "$PROJ_BIN" session zeta || fail "already in"
 expect_fail on_tty sh -c "\"$PROJ_BIN\" session zeta >/dev/null"
-ok "session attaches on a terminal, switches inside zellij, and needs a terminal"
+sed -i 's/^zeta live$/zeta exited/' "$ZJ_STATE"
+: >"$ZJ_LOG"
+on_tty "$PROJ_BIN" session zeta >/dev/null || fail "attach to a saved session"
+log_has "attach zeta" || fail "did not attach to the saved session: $(cat "$ZJ_LOG")"
+log_has "attach --create-background" && fail "resurrected in the background before attaching"
+ok "session attaches on a terminal (zellij resurrects a saved one), switches inside zellij, and needs a terminal"
 
 proj mv zeta/ eta >/dev/null 2>&1
 grep -q "^eta live$" "$ZJ_STATE" && ! grep -q "^zeta " "$ZJ_STATE" || fail "mv did not rename the session"
@@ -305,7 +310,10 @@ merge_into tau develop
 echo dirt >>"$TW/tau"
 expect_fail proj done app -p tau
 git -C "$TW" checkout -q -- tau
+proj session tau -d >/dev/null 2>&1
+: >"$ZJ_LOG"
 says "deleted tau on origin" proj done app -p tau || fail "done on a merged branch"
+grep -q -- '--session' "$ZJ_LOG" && fail "done acted on the session: $(cat "$ZJ_LOG")"
 [ ! -e "$TW" ] || fail "done kept the worktree"
 ! on_remote tau || fail "done kept the remote branch"
 git -C "$REPOS_HOME/app" rev-parse -q --verify refs/heads/tau >/dev/null || fail "done deleted the local branch"

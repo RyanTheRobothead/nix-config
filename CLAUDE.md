@@ -140,7 +140,7 @@ proj archive <slug> | unarchive | mv    # refuse on dirty or unpushed work witho
 proj done <worktree>                    # after merge: delete remote branch, remove worktree
 pcd <slug> [repo]                       # zsh: cd into a project or worktree
 pz [slug]                               # zsh: proj session, the project's zellij session
-pt [repo]                               # zsh, in zellij: new tab in a worktree of this project
+pt [worktree]                           # zsh, in zellij: new tab in a worktree of this project
 ```
 
 The agent instructions also carry the change workflow
@@ -154,7 +154,7 @@ in order.
 Each project can have a zellij session named after its slug (`programs.proj.zellij`). `proj
 session` starts it from the project's `zellij.kdl`, or a generated layout with one tab in the
 project directory, then attaches (or switches, from inside zellij). proj never opens or closes
-tabs; `pt [repo]` opens one in a worktree when wanted. Only sessions proj started are managed;
+tabs; `pt [worktree]` opens one in a worktree when wanted. Only sessions proj started are managed;
 they are recorded with their project's path in `~/.local/state/proj/zellij.json`, so a
 hand-made session that shares a slug is never renamed or deleted. mv renames a session (a
 saved one is rebuilt, its paths being stale), archive deletes a saved one; live sessions are
