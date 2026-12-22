@@ -29,9 +29,27 @@
 
   # Aegis scans this host's packages as main builds them
   # (local.vulnscan.nix.flakeHosts in modules/nixos/vulnscan.nix), trusting that it runs
-  # main: the 03:40 autoUpgrade pulls it nightly. A failed upgrade is the one
-  # way it stops doing so, and nothing else would notice.
+  # main: the 03:40 autoUpgrade pulls it nightly. Nothing else would notice
+  # when it stops, so both ways alert:
+  # - the upgrade fails (fetch, build or switch);
+  # - it builds a new kernel outside the reboot window (a catch-up run at
+  #   boot, say), installs it for the next boot and exits 0 without switching.
+  #   The check then finds the running system isn't the newest generation.
   systemd.services.nixos-upgrade.onFailure = [ "notify-failure@%n.service" ];
+  systemd.services.nixos-upgrade-check = {
+    description = "Check the running system is the newest generation";
+    onFailure = [ "notify-failure@%n.service" ];
+    startAt = "*-*-* 05:10:00";
+    serviceConfig.Type = "oneshot";
+    script = ''
+      running=$(readlink -f /run/current-system)
+      newest=$(readlink -f /nix/var/nix/profiles/system)
+      if [ "$running" != "$newest" ]; then
+        echo "running $running, but the newest generation is $newest" >&2
+        exit 1
+      fi
+    '';
+  };
 
   sops.secrets.tailscale_authkey.sopsFile = ../../secrets/sleeperservice/host.yaml;
   sops.secrets.luckierdodge_password_hash = {

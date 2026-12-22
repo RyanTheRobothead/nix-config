@@ -120,11 +120,13 @@ in
 
       hostsStartAt = lib.mkOption {
         type = lib.types.str;
-        default = "*-*-* 04:30:00";
+        default = "*-*-* 04:05:00";
         description = ''
-          When to scan flakeHosts: after their 03:40 upgrade and this host's
-          03:00 scan (they share vulnix's cache), and before the image scan's
-          06:00 Grype update.
+          When to scan flakeHosts: after their 03:40 upgrade, and before
+          Renovate's 04:17 run on Aegis (an automerge after it would change
+          main, so the scan would no longer match the deployed system) and
+          Aegis's own 04:40 upgrade (which restarts a changed unit mid-scan).
+          A slow 03:00 scan just delays it: vulnix locks its cache.
         '';
       };
     };
@@ -259,6 +261,12 @@ in
           "vulnscan-nix-${host}" = online // {
             description = "Scan ${host}'s system closure, as main builds it, for vulnerabilities";
             onFailure = [ "vulnscan-notify-failure@%n.service" ];
+            # Queued together (catch-up at boot), run one scan at a time:
+            # vulnscan-scan swaps Grype's database under a running scan
+            after = online.after ++ [
+              "vulnscan-nix.service"
+              "vulnscan-scan.service"
+            ];
             startAt = cfg.nix.hostsStartAt;
             path = nixScanPath;
             environment = nixScanEnvironment // {

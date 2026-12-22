@@ -201,7 +201,8 @@ in
     };
     scriptArgs = "%i";
     script = ''
-      ${lib.getExe pkgs.curl} -fsS \
+      # ntfy may be restarting (a failed upgrade's switch, say)
+      ${lib.getExe pkgs.curl} -fsS --retry 6 --retry-delay 10 --retry-connrefused \
         -H "Authorization: Bearer $NTFY_TOKEN" \
         -H "Title: $1 failed on ${config.networking.hostName}" \
         -H "Priority: 4" -H "Tags: warning" \

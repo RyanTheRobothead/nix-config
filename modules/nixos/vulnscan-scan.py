@@ -24,8 +24,9 @@ finding pages when it is in CISA's KEV catalog and security/nix-exclusions.toml
 doesn't cover it; the weekly summary lists those and the Critical ones. The
 scanners match by name and version, and on 2026-12-19 every KEV match in the
 closure was false, so nothing else pages. A scanner missing from vulnxscan's
-output two runs in a row alerts. A host without the image scan
-runs only nix-scan, updating Grype's database itself, and nix-summary.
+output two runs in a row alerts. A host without the image scan can run only
+nix-scan (with VULNSCAN_NIX_GRYPE_UPDATE=1 to update Grype's database itself)
+and nix-summary.
 With VULNSCAN_FLAKE_HOST, nix-scan builds that host's system from the flake's
 default branch (VULNSCAN_FLAKE) and scans it instead: how Aegis covers
 SleeperService, which follows main through its nightly upgrade.
@@ -1006,13 +1007,21 @@ def flake_system():
     """Build FLAKE_HOST's system at the flake's current revision, with an
     out-link in this state that keeps it (and its .drv files, which sbomnix
     reads) from garbage collection. Returns its store path and revision."""
-    meta = subprocess.run(
-        ["nix", "flake", "metadata", "--json", "--refresh", FLAKE],
-        capture_output=True,
-        text=True,
-    )
-    if meta.returncode != 0:
-        raise SystemExit(f"can't resolve {FLAKE}: {meta.stderr.strip().splitlines()[-1:]}")
+    for attempt in range(2):
+        meta = subprocess.run(
+            ["nix", "flake", "metadata", "--json", "--refresh", FLAKE],
+            capture_output=True,
+            text=True,
+        )
+        if meta.returncode == 0:
+            break
+        if attempt == 0:
+            # A GitHub blip shouldn't fail the night's scan
+            log(f"can't resolve {FLAKE}, retrying in 60 s")
+            time.sleep(60)
+    else:
+        tail = "\n".join(meta.stderr.strip().splitlines()[-5:])
+        raise SystemExit(f"can't resolve {FLAKE}:\n{tail}")
     info = json.loads(meta.stdout)
     # The locked URL pins this exact revision for the build
     attr = f"{info['url']}#nixosConfigurations.{FLAKE_HOST}.config.system.build.toplevel"
