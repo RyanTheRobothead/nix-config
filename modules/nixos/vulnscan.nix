@@ -94,6 +94,9 @@ in
   # scan's additions
   local.vulnscan = {
     ntfyTokenSecret = "ntfy_token_aegis";
+    # SleeperService's packages, as main builds them: it upgrades from main
+    # nightly, and is too small for vulnix's NVD import
+    nix.flakeHosts = [ "sleeperservice" ];
     environment = {
       VULNSCAN_KEV_FIXTURE = "${../../security/testdata/log4j-kev.cdx.json}";
       VULNSCAN_TRUST_FIXTURE = "${../../security/testdata/emsign-g3.pem}";

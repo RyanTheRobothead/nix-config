@@ -24,8 +24,12 @@ finding pages when it is in CISA's KEV catalog and security/nix-exclusions.toml
 doesn't cover it; the weekly summary lists those and the Critical ones. The
 scanners match by name and version, and on 2026-12-19 every KEV match in the
 closure was false, so nothing else pages. A scanner missing from vulnxscan's
-output two runs in a row alerts. A host without the image scan (SleeperService)
-runs only nix-scan, updating Grype's database itself, and nix-summary.
+output two runs in a row alerts. A host without the image scan can run only
+nix-scan (with VULNSCAN_NIX_GRYPE_UPDATE=1 to update Grype's database itself)
+and nix-summary.
+With VULNSCAN_FLAKE_HOST, nix-scan builds that host's system from the flake's
+default branch (VULNSCAN_FLAKE) and scans it instead: how Aegis covers
+SleeperService, which follows main through its nightly upgrade.
 
 Alerts go to ntfy on SleeperService: pages and trust findings to `security`,
 summaries to `digest`, unit failures and containers left a day without an
@@ -952,6 +956,10 @@ NIX_SCANNERS = ["vulnix", "grype", "osv"]
 # image scan, which otherwise keeps it current. A dry run with it set updates
 # whichever cache GRYPE_DB_CACHE_DIR names, so give a dry run its own.
 NIX_GRYPE_UPDATE = os.environ.get("VULNSCAN_NIX_GRYPE_UPDATE") == "1"
+# Scan another host's system as the flake's default branch builds it, not
+# this host's /run/current-system
+FLAKE = os.environ.get("VULNSCAN_FLAKE")
+FLAKE_HOST = os.environ.get("VULNSCAN_FLAKE_HOST")
 # vulnxscan carries on without a scanner that fails (vulnix, when NVD is
 # slow): alert once one has been missing this many runs, then daily
 NIX_MISSING_ALERT_RUNS = 2
@@ -993,6 +1001,40 @@ def update_grype_db():
     if status.returncode != 0:
         raise SystemExit("can't update Grype's database, and there is none to scan with")
     log("scanning with the database already there")
+
+
+def flake_system():
+    """Build FLAKE_HOST's system at the flake's current revision, with an
+    out-link in this state that keeps it (and its .drv files, which sbomnix
+    reads) from garbage collection. Returns its store path and revision."""
+    for attempt in range(2):
+        meta = subprocess.run(
+            ["nix", "flake", "metadata", "--json", "--refresh", FLAKE],
+            capture_output=True,
+            text=True,
+        )
+        if meta.returncode == 0:
+            break
+        if attempt == 0:
+            # A GitHub blip shouldn't fail the night's scan
+            log(f"can't resolve {FLAKE}, retrying in 60 s")
+            time.sleep(60)
+    else:
+        tail = "\n".join(meta.stderr.strip().splitlines()[-5:])
+        raise SystemExit(f"can't resolve {FLAKE}:\n{tail}")
+    info = json.loads(meta.stdout)
+    # The locked URL pins this exact revision for the build
+    attr = f"{info['url']}#nixosConfigurations.{FLAKE_HOST}.config.system.build.toplevel"
+    link = STATE / "system"
+    build = subprocess.run(
+        ["nix", "build", "--out-link", str(link), attr],
+        capture_output=True,
+        text=True,
+    )
+    if build.returncode != 0:
+        tail = "\n".join(build.stderr.strip().splitlines()[-5:])
+        raise SystemExit(f"can't build {FLAKE_HOST}'s system at {info['revision']}:\n{tail}")
+    return os.path.realpath(link), info["revision"]
 
 
 def nix_exclusions():
@@ -1188,12 +1230,17 @@ def alert_nix_missing(state, missing):
 def nix_scan():
     """Scan the system closure with vulnxscan, page on new known-exploited
     findings that no exclusion covers, and record the rest for the summary."""
-    if (DRY_RUN or NIX_CSV) and STATE == Path("/var/lib/vulnscan"):
-        # Its state would become the real run's: set VULNSCAN_STATE elsewhere
+    real = Path("/var/lib/vulnscan")
+    if (DRY_RUN or NIX_CSV) and (STATE == real or real in STATE.parents):
+        # Its state would become a real run's: set VULNSCAN_STATE elsewhere
         raise SystemExit("a dry or replayed run needs its own VULNSCAN_STATE")
     kev = kev_catalog()
     exclusions = nix_exclusions()
-    system = os.path.realpath(SYSTEM)
+    revision = None
+    if FLAKE_HOST and not NIX_CSV:
+        system, revision = flake_system()
+    else:
+        system = os.path.realpath(SYSTEM)
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     out = NIX / day
     out.mkdir(parents=True, exist_ok=True)
@@ -1205,6 +1252,8 @@ def nix_scan():
     report = {
         "generated": now(),
         "system": system,
+        # The flake revision it was built from, for another host's system
+        "revision": revision,
         "scanners": scanners,
         "missing": missing,
         "by": {k: sum(r.get(k) == "1" for r in rows) for k in NIX_SCANNERS},
@@ -1259,9 +1308,10 @@ def nix_scan():
     for d in NIX.iterdir():
         if d.is_dir() and d.stat().st_mtime < cutoff:
             shutil.rmtree(d)
+    built = f"; {FLAKE_HOST} at {revision}" if revision else ""
     log(
         f"{len(findings)} system findings, {sum(f['excluded'] for f in findings)} excluded, "
-        f"{len(paging)} known exploited; by scanner {json.dumps(report['by'])}"
+        f"{len(paging)} known exploited; by scanner {json.dumps(report['by'])}{built}"
     )
 
 
@@ -1277,6 +1327,8 @@ def nix_summary_lines():
         f"**{HOST}'s system closure** ({counts}; "
         f"{len(report['findings']) - len(live)} excluded), scanned {report['generated'][:10]}"
     )
+    if report.get("revision"):
+        title += f" as main builds it ({report['revision'][:7]})"
     if report["missing"]:
         title += f"\nMissing from the last scan: {', '.join(report['missing'])}"
     lines = [describe_nix(f) for f in live if f["kev"] or f["severity"] == "Critical"]
