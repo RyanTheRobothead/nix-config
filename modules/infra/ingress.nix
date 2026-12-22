@@ -82,24 +82,33 @@ in
       # Encrypt's vantage points could still miss it (seen on the first order:
       # the apex validated, the wildcard got "no TXT record"). Wait instead.
       extraLegoFlags = [
-        "--dns.propagation-wait"
+        "--dns.propagation.wait"
         "300s"
       ];
+      # The wait replaces both propagation checks, and lego 5 rejects it
+      # beside --dns.propagation.disable-rns, which NixOS passes while this
+      # check is off (the default). lego 5.6's validation happens to skip
+      # --dns, so this only keeps a fixed lego from failing every order.
+      dnsRecursivePropagationCheck = true;
     };
     certs."ryandlewis.dev".extraDomainNames = [ "*.ryandlewis.dev" ];
     # DNS-01 like the rest, so these are valid before their DNS points here.
     # The token writes only _acme-challenge itself, so www's challenge is a
-    # CNAME to the apex's (dns/dnsconfig.js). A key type of their own gives
-    # them their own Let's Encrypt account: NixOS orders every certificate of
-    # an account behind one "leader", so a failure here would otherwise stop
-    # ryandlewis.dev's wildcard from renewing.
+    # CNAME to the apex's (dns/dnsconfig.js). These two have their own Let's
+    # Encrypt account, made when NixOS (before 26.11) ordered every certificate
+    # of an account behind one "leader", so a failure here could have stopped
+    # ryandlewis.dev's wildcard from renewing. The account came from keyType
+    # then; since 26.11 it comes from accountKeyType (default ec256), so this
+    # keeps them on their existing account.
     certs."robothead.dev" = {
       extraDomainNames = [ "www.robothead.dev" ];
       keyType = "ec384";
+      accountKeyType = "ec384";
     };
     certs."luckierdodge.dev" = {
       extraDomainNames = [ "www.luckierdodge.dev" ];
       keyType = "ec384";
+      accountKeyType = "ec384";
     };
   };
 
@@ -114,9 +123,10 @@ in
     # are too few once every household client's websockets and image grids
     # come through here (Phase 2 batch 3); SWAG ran a worker per core. Each
     # connection is a file, and systemd's default limit (1024) would cap
-    # this quietly (nginx warns below the journal's error level).
+    # this quietly (nginx warns below the journal's error level). A worker per
+    # core is services.nginx.workerProcesses's default ("auto") since 26.11,
+    # and nginx refuses a second worker_processes.
     appendConfig = ''
-      worker_processes auto;
       worker_rlimit_nofile 8192;
     '';
     eventsConfig = "worker_connections 4096;";

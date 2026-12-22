@@ -20,7 +20,10 @@
   }) config.nix.registry;
 
   nix.settings = {
-    experimental-features = "nix-command flakes";
+    experimental-features = [
+      "nix-command"
+      "flakes"
+    ];
     # Paths built on Aegis are signed by its daemon, so just deploy can copy
     # them as an ordinary user. No trusted-users: that would make the SSH
     # user root-equivalent without the sudo password.

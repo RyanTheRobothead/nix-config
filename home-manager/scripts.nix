@@ -612,9 +612,9 @@ in
     pkgs.jq
     pkgs.lsof
   ]
-  ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.trash-cli ]
+  ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.trash-cli ]
   # copy, pasta and notify have nothing to talk to on a server
-  ++ lib.optionals (pkgs.stdenv.isLinux && !config.local.headless) [
+  ++ lib.optionals (pkgs.stdenv.hostPlatform.isLinux && !config.local.headless) [
     pkgs.wl-clipboard
     pkgs.xclip
     pkgs.libnotify
