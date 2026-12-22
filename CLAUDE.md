@@ -140,6 +140,7 @@ proj archive <slug> | unarchive | mv    # refuse on dirty or unpushed work witho
 proj done <worktree>                    # after merge: delete remote branch, remove worktree
 pcd <slug> [repo]                       # zsh: cd into a project or worktree
 pz [slug]                               # zsh: proj session, the project's zellij session
+pt [repo]                               # zsh, in zellij: new tab in a worktree of this project
 ```
 
 The agent instructions also carry the change workflow
@@ -151,14 +152,13 @@ then one runbook whose go authorizes exactly its listed merges, at their recorde
 in order.
 
 Each project can have a zellij session named after its slug (`programs.proj.zellij`). `proj
-session` starts it from the project's `zellij.kdl`, or a generated layout with a tab for the
-project and one per worktree, then attaches (or switches, from inside zellij). Only sessions
-proj started are managed; they are recorded with their project's path in
-`~/.local/state/proj/zellij.json`, so a hand-made session that shares a slug is never renamed,
-deleted or given tabs. add-repo opens a tab in a running session (a saved one gets it when
-resurrected), mv renames it (a saved one is rebuilt, its paths being stale), archive deletes a
-saved one; live sessions are never killed. Agents must not drive these sessions: they are the
-user's terminals.
+session` starts it from the project's `zellij.kdl`, or a generated layout with one tab in the
+project directory, then attaches (or switches, from inside zellij). proj never opens or closes
+tabs; `pt [repo]` opens one in a worktree when wanted. Only sessions proj started are managed;
+they are recorded with their project's path in `~/.local/state/proj/zellij.json`, so a
+hand-made session that shares a slug is never renamed or deleted. mv renames a session (a
+saved one is rebuilt, its paths being stale), archive deletes a saved one; live sessions are
+never killed. Agents must not drive these sessions: they are the user's terminals.
 
 `nix build .#projTool` runs `pkgs/proj/test.sh` against throwaway repos, with a fake `zellij`
 first on PATH; add a case there when changing behaviour.

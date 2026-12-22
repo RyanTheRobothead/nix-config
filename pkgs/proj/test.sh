@@ -16,8 +16,7 @@ git config --global init.defaultBranch main
 git config --global push.autoSetupRemote true
 
 # A fake zellij, first on PATH, so tests never reach a real one. It logs its
-# arguments, keeps "<name> <live|exited>" lines in $ZJ_STATE and each session's
-# tab names in $ZJ_STATE.tabs.<name>.
+# arguments and keeps "<name> <live|exited>" lines in $ZJ_STATE.
 unset ZELLIJ ZELLIJ_SESSION_NAME ZELLIJ_PANE_ID
 export ZJ_LOG=$T/zellij.log ZJ_STATE=$T/zellij.state XDG_CACHE_HOME=$T/cache XDG_STATE_HOME=$T/state
 mkdir -p "$T/bin" && : >"$ZJ_STATE" && : >"$ZJ_LOG" && export PATH=$T/bin:$PATH
@@ -36,21 +35,16 @@ attach)
   if [ "$2" != --create-background ]; then [ -n "$(st "$2")" ] || exit 1; put "$2" live; exit 0; fi
   [ -z "${ZELLIJ+x}" ] || { echo "nested" >&2; exit 3; }
   [ "$(st "$3")" = live ] && { echo "Session already exists" >&2; exit 1; }
-  if [ "$5" = --default-layout ]; then sed -n 's/^ *tab name="\([^"]*\)".*/\1/p' "$6" >"$ZJ_STATE.tabs.$3"; fi
   put "$3" live ;;
 --session)
   [ "$(st "$2")" = live ] || exit 1
-  case $4 in
-  rename-session) put "$5" ""; put "$2" ""; put "$5" live; mv "$ZJ_STATE.tabs.$2" "$ZJ_STATE.tabs.$5" 2>/dev/null ;;
-  query-tab-names) cat "$ZJ_STATE.tabs.$2" 2>/dev/null ;;
-  new-tab) n=$2; while [ $# -gt 0 ]; do [ "$1" = --name ] && echo "$2" >>"$ZJ_STATE.tabs.$n"; shift; done ;;
-  esac
+  [ "$4" = rename-session ] && { put "$2" ""; put "$5" live; }
   exit 0 ;;
 action)
   [ "$2" = switch-session ] && [ -n "${ZELLIJ+x}" ] || exit 1 ;;
 delete-session)
   [ "$(st "$2")" = exited ] || exit 1
-  put "$2" ""; rm -f "$ZJ_STATE.tabs.$2" ;;
+  put "$2" "" ;;
 *) exit 2 ;;
 esac
 EOF
@@ -201,7 +195,7 @@ proj new zeta -r app --no-fetch >/dev/null 2>&1
 L=$(proj session zeta --print-layout)
 grep -qF "cwd \"$PROJ_HOME/zeta\"" <<<"$L" || fail "layout cwd: $L"
 grep -qF 'tab name="zeta" focus=true' <<<"$L" || fail "layout project tab: $L"
-grep -qF 'tab name="app" cwd="repos/app"' <<<"$L" || fail "layout worktree tab: $L"
+[ "$(grep -c '^ *tab ' <<<"$L")" = 1 ] || fail "layout has more than the project tab: $L"
 grep -qF 'plugin location="zellij:tab-bar"' <<<"$L" || fail "layout tab template: $L"
 expect_fail proj session zeta </dev/null
 [ "$(ZELLIJ=0 ZELLIJ_SESSION_NAME=other proj session zeta -d 2>/dev/null)" = zeta ] || fail "session -d"
@@ -211,22 +205,21 @@ log_has "attach --create-background zeta options --default-layout $T/cache/proj/
 proj session zeta -d >/dev/null 2>&1 || fail "session -d on a running session"
 proj ls | grep -q '^● zeta' || fail "ls does not mark the session: $(proj ls)"
 proj status zeta | grep -q 'zellij session: running' || fail "status"
-ok "session starts and registers a project's zellij session with a tab per worktree"
+ok "session starts and registers a project's zellij session with one tab"
 
+: >"$ZJ_LOG"
 proj add-repo app -p zeta -n app2 -b zeta-two --no-fetch >/dev/null 2>&1
-log_has "--session zeta action new-tab --name app2 --cwd $PROJ_HOME/zeta/repos/app2 --no-focus" || fail "add-repo opened no tab"
-says 'close it yourself' proj rm-repo app2 -p zeta || fail "rm-repo did not mention the tab"
-log_has close-tab && fail "rm-repo closed a tab"
+says 'removed worktree app2' proj rm-repo app2 -p zeta || fail "rm-repo"
+grep -q -- '--session' "$ZJ_LOG" && fail "add-repo or rm-repo acted on the session: $(cat "$ZJ_LOG")"
 echo '// mine' >"$PROJ_HOME/zeta/zellij.kdl"
 [ "$(proj session zeta --print-layout)" = "// mine" ] || fail "project zellij.kdl ignored"
 rm "$PROJ_HOME/zeta/zellij.kdl"
 sed -i 's/^zeta live$/zeta exited/' "$ZJ_STATE"
 : >"$ZJ_LOG"
-says 'gets a tab for app3' proj add-repo app -p zeta -n app3 -b zeta-three --no-fetch || fail "add-repo to a saved session"
+proj add-repo app -p zeta -n app3 -b zeta-three --no-fetch >/dev/null 2>&1 || fail "add-repo to a saved session"
 says Resurrected proj session zeta -d || fail "saved session not resurrected"
-log_has "new-tab --name app3" || fail "resurrect did not add the new worktree's tab"
-log_has "new-tab --name app " && fail "resurrect duplicated a tab"
-ok "add-repo opens a tab in a running session, or on resurrection; rm-repo leaves tabs alone"
+grep -q -- '--session' "$ZJ_LOG" && fail "add-repo or resurrect acted on the session: $(cat "$ZJ_LOG")"
+ok "add-repo, rm-repo and resurrecting never open or close tabs"
 
 # Run as a user would, on a terminal: attach outside zellij, switch inside it.
 : >"$ZJ_LOG"
@@ -257,11 +250,11 @@ says "wasn't started by proj" proj session mu -d || fail "foreign session not fl
 proj ls | grep -q '^  mu' || fail "ls marks a session proj doesn't own"
 : >"$ZJ_LOG"
 proj add-repo app -p mu -n app4 -b mu-four --no-fetch >/dev/null 2>&1
-log_has new-tab && fail "add-repo opened a tab in a session proj doesn't own"
+grep -q -- '--session mu' "$ZJ_LOG" && fail "add-repo acted on a session proj doesn't own"
 sed -i 's/^mu live$/mu exited/' "$ZJ_STATE"
 proj archive mu >/dev/null 2>&1
 grep -q "^mu exited$" "$ZJ_STATE" || fail "archive deleted a session proj doesn't own"
-ok "sessions proj didn't start are never renamed, deleted or given tabs"
+ok "sessions proj didn't start are never renamed or deleted"
 
 proj new nu >/dev/null 2>&1
 proj session nu -d >/dev/null 2>&1

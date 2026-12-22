@@ -294,7 +294,7 @@ class Zellij:
     Sessions are named after project slugs, but a name alone doesn't make a session
     proj's: the user may have made one by hand. A registry in the state directory
     records the sessions proj started and the project each belongs to; only those
-    are ever renamed, deleted or given tabs.
+    are ever renamed or deleted.
     """
 
     def __init__(self, cfg: Config):
@@ -341,10 +341,6 @@ class Zellij:
     @staticmethod
     def current() -> str | None:
         return os.environ.get("ZELLIJ_SESSION_NAME") if "ZELLIJ" in os.environ else None
-
-    def tabs(self, name: str) -> list[str]:
-        r = self._run("--session", name, "action", "query-tab-names")
-        return r.stdout.splitlines() if r.returncode == 0 else []
 
     # which are proj's ---------------------------------------------------
 
@@ -536,12 +532,9 @@ class Project:
     def session(self) -> str:
         return self.slug
 
-    def names(self) -> list[str]:
-        return [str(e["name"]) for e in self.repos if isinstance(e, dict) and e.get("name")]
-
     def zellij_layout(self) -> Path:
-        """The project's own zellij.kdl, else a generated layout: a tab for the
-        project directory, then one per worktree."""
+        """The project's own zellij.kdl, else a generated layout: one tab, in the
+        project directory. Worktree tabs are opened on demand (zsh `pt`)."""
         own = self.path / "zellij.kdl"
         if own.exists():
             return own
@@ -552,9 +545,6 @@ class Project:
             lines += [f"        {l}" if l.strip() else "" for l in template.strip().splitlines()]
             lines.append("    }")
         lines.append(f"    tab name={kdl_str(self.slug)} focus=true")
-        for name in self.names():
-            rel = f"{self.cfg.worktree_dir}/{name}"
-            lines.append(f"    tab name={kdl_str(name)} cwd={kdl_str(rel)}")
         lines.append("}")
         cache = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "proj" / "zellij"
         cache.mkdir(parents=True, exist_ok=True)
@@ -861,12 +851,6 @@ def cmd_add_repo(ws: Workspace, args) -> None:
     p.save()
     changed = p.write_generated()
     ws.commit([p.readme, *changed], f"proj: {p.slug}: add {wt.name}")
-    state = ws.zellij.mine(p.session, p.path)
-    if state == "live":
-        if ws.zellij.action(p.session, "new-tab", "--name", wt.name, "--cwd", str(wt), "--no-focus"):
-            info(f"{p.slug}: opened tab {wt.name} in zellij session {p.session}")
-    elif state == "exited":
-        info(f"{p.slug}: zellij session {p.session} gets a tab for {wt.name} when proj session resurrects it")
     print(wt)
 
 
@@ -881,8 +865,6 @@ def _remove_repo(ws: Workspace, p: Project, name: str, force: bool, verb: str) -
     changed = p.write_generated()
     ws.commit([p.readme, *changed], f"proj: {p.slug}: {verb} {name}")
     info(f"{p.slug}: removed worktree {name} (its branch is kept)")
-    if ws.zellij.mine(p.session, p.path) == "live":
-        info(f"{p.slug}: zellij session {p.session} may still have a tab in {name}; close it yourself")
 
 
 def cmd_rm_repo(ws: Workspace, args) -> None:
@@ -1308,19 +1290,13 @@ def cmd_session(ws: Workspace, args) -> None:
         z.start(name, p.zellij_layout(), p.path)
         z.record(name, p.path)
         info(f"Started zellij session {name}")
-    elif state == "exited" and (owner or args.detach or z.inside()):
-        # `zellij attach` would resurrect it in the foreground, but proj's own
-        # sessions first get tabs for worktrees added since it was saved.
+    elif state == "exited" and (args.detach or z.inside()):
+        # `zellij attach` resurrects a saved session in the foreground; -d and
+        # switch-session need it running in the background first.
         z.start(name, None, p.path)
         info(f"Resurrected zellij session {name}")
-        if owner:
-            have = set(z.tabs(name))
-            for wt_name in p.names():
-                wt = p.worktree_path(wt_name)
-                if wt_name not in have and wt.is_dir():
-                    z.action(name, "new-tab", "--name", wt_name, "--cwd", str(wt), "--no-focus")
     if state and not owner:
-        warn(f"zellij session {name} wasn't started by proj; proj won't rename, delete or add tabs to it")
+        warn(f"zellij session {name} wasn't started by proj; proj won't rename or delete it")
     if args.detach:
         print(name)
     elif z.current() == name:
@@ -1423,7 +1399,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add(
         "session", cmd_session,
         "attach to a project's zellij session (switch to it from inside zellij), starting it "
-        "with a tab per worktree, or the project's own zellij.kdl, if it isn't running",
+        "with one tab in the project directory, or the project's own zellij.kdl, if it isn't running",
         aliases=["z"],
     )
     sp.add_argument("project", nargs="?")

@@ -78,8 +78,8 @@ let
   ''
   + lib.optionalString cfg.zellij.enable ''
     - Each project may have a zellij session named after its slug: the user's terminals.
-      Never run `proj session`, or attach to, switch to, send actions to, kill or delete
-      any zellij session. (`proj add-repo` opening a tab in a running one is expected.)
+      Never run `proj session` or `pt`, or attach to, switch to, send actions to, kill or
+      delete any zellij session.
   ''
   + lib.optionalString cfg.agentInstructions.workflow ''
 
@@ -287,11 +287,12 @@ in
         default = true;
         description = ''
           A zellij session per project, named after its slug: `proj session` attaches to it
-          (or switches to it from inside zellij), starting it with a tab for the project and
-          one per worktree, or with the project's own zellij.kdl. Only sessions proj started
-          (recorded in ~/.local/state/proj/zellij.json) are managed: add-repo opens a tab in
-          one, mv renames it, archive deletes a saved (exited) one; running sessions are never
-          killed. zellij itself comes from PATH.
+          (or switches to it from inside zellij), starting it with one tab in the project
+          directory, or with the project's own zellij.kdl. proj never opens or closes tabs;
+          zsh's `pt [worktree]` opens one in a worktree on demand. Only sessions proj started
+          (recorded in ~/.local/state/proj/zellij.json) are managed: mv renames one, archive
+          deletes a saved (exited) one; running sessions are never killed. zellij itself comes
+          from PATH.
         '';
       };
       tabTemplate = mkOption {
@@ -441,6 +442,25 @@ in
           (( CURRENT == 2 )) && compadd -- ''${(f)"$(proj ls --slugs 2>/dev/null)"}
         }
         compdef _pz pz
+
+        # proj: a new zellij tab in a worktree of this project (proj here, else the
+        # session's), or with no argument in the project directory
+        pt() {
+          [[ -n $ZELLIJ ]] || { print -u2 "pt: not inside zellij"; return 1; }
+          local slug d
+          slug=$(proj here 2>/dev/null) || slug=$ZELLIJ_SESSION_NAME
+          d=$(proj path "$slug" "$@") || return
+          [[ -d $d ]] || { print -u2 "pt: $slug has no worktree $1"; return 1; }
+          zellij action new-tab --cwd "$d" --name "''${1:-$slug}" >/dev/null
+        }
+        _pt() {
+          (( CURRENT == 2 )) || return
+          local slug d
+          slug=$(proj here 2>/dev/null) || slug=$ZELLIJ_SESSION_NAME
+          d=$(proj path "$slug" 2>/dev/null) || return
+          compadd -- "$d"/${cfg.worktreeDir}/*(N/:t)
+        }
+        compdef _pt pt
       ''
     );
   };
