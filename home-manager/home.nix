@@ -127,7 +127,6 @@ in
     devbox
     direnv
     nix-direnv
-    outputs.packages.${pkgs.stdenv.hostPlatform.system}.argoProxy
   ];
 
   # https://nixos.wiki/wiki/FAQ/When_do_I_update_stateVersion

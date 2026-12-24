@@ -232,6 +232,7 @@ fmt:
 # Validate the DNS config offline
 dns-check:
     nix develop .#dns -c dnscontrol check --config dns/dnsconfig.js
+    nix develop .#dns -c dns/verify.sh --offline
 
 # Show what dns-push would change at deSEC (e.g. --domains <zone>). Uses
 # DESEC_TOKEN, else the read-only token in ~/.config/desec/token.

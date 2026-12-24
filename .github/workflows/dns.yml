@@ -40,7 +40,12 @@ jobs:
       - name: Check dns/dnsconfig.js
         run: nix develop .#dns -c dnscontrol check --config dns/dnsconfig.js
 
-      # Fork PRs get no secrets; the offline check above still runs for them.
+      # The apply job verifies the live zones with this script after a merge;
+      # check here that it can still read DNSControl's output.
+      - name: Check that dns/verify.sh reads DNSControl's output
+        run: nix develop .#dns -c dns/verify.sh --offline
+
+      # Fork PRs get no secrets; the offline checks above still run for them.
       - name: Preview changes at deSEC
         env:
           DESEC_TOKEN: ${{ secrets.DESEC_PREVIEW_TOKEN }}
