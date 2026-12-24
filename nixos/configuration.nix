@@ -99,10 +99,6 @@
   # Enable the X11 windowing system.
   services.xserver.enable = true;
 
-  # Enable the GNOME Desktop Environment.
-  services.displayManager.gdm.enable = true;
-  services.desktopManager.gnome.enable = true;
-
   # Configure keymap in X11
   services.xserver = {
     xkb.layout = "us";
@@ -157,14 +153,6 @@
     spotify
     noisetorch
     nixpkgs-unstable.ollama
-    # KDE/Plasma integration packages removed in favor of GNOME equivalents:
-    # kdePackages.audiocd-kio
-    # kdePackages.kaccounts-integration
-    # kdePackages.kaccounts-providers
-    # kdePackages.kdeconnect-kde
-    # kdePackages.kaddressbook
-    gnome-online-accounts
-    gnomeExtensions.gsconnect # GNOME equivalent of KDE Connect
     asunder
     python3Packages.pip
     python3Packages.virtualenv
@@ -230,8 +218,7 @@
     enableSSHSupport = true;
   };
 
-  # Disable the GNOME3/GDM auto-suspend feature that cannot be disabled in GUI!
-  # If no user is logged in, the machine will power down after 20 minutes.
+  # Never sleep: aegis is also a server.
   systemd.targets.sleep.enable = false;
   systemd.targets.suspend.enable = false;
   systemd.targets.hibernate.enable = false;
@@ -316,15 +303,6 @@
     "io.github.alainm23.planify"
     "org.chromium.Chromium"
   ];
-  xdg.portal = {
-    enable = true;
-    config.common.default = [
-      "gtk"
-    ];
-    extraPortals = with pkgs; [
-      xdg-desktop-portal-gtk
-    ];
-  };
   environment.sessionVariables = {
     # Matches home-manager's EDITOR; without it /etc/set-environment exports
     # nano and overrides home-manager in every new shell

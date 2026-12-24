@@ -25,6 +25,7 @@
     # Import your generated (nixos-generate-config) hardware configuration
     ./hardware-configuration-aegis.nix
     ./configuration.nix
+    ./plasma.nix
     # aegis is the only host with an optical drive
     ../modules/nixos/audiobook-ripper.nix
     ../modules/nixos/esphome-builder.nix
