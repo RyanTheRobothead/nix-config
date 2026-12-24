@@ -185,8 +185,9 @@ CSS and packs for `swnr` and `characters-without-number` worktrees.
 
 ## Plasma desktop (aegis)
 
-KDE Plasma is configured only in `home-manager/kde.nix` (settings) and `nixos/plasma.nix`
-(session, keyring, portals). It stays close to stock: add a setting when it is wanted, one at a
+KDE Plasma is configured only in `home-manager/kde.nix` (settings), `nixos/plasma.nix`
+(session, login screen, apps, keyring, portals) and `nixos/plasma-theme.nix` (the colours, cursor and
+wallpaper that desktop and login screen share). It stays close to stock: add a setting when it is wanted, one at a
 time, and never paste in `rc2nix` output. GUI changes don't last: undeclared settings are reset
 whenever the configuration is applied (including at boot), declared ones are locked, and panels,
 widgets and wallpaper are rebuilt at every login.
