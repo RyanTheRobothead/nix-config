@@ -22,10 +22,10 @@ cd "$(dirname "$0")"
 # prints. Fails if a value is missing or doesn't look like that format, rather
 # than reporting every live record as different.
 expected() {
-  dnscontrol print-ir --config dnsconfig.js 2>/dev/null |
+  dnscontrol print-ir --config dnsconfig.js |
     jq -r --arg z "$1" '
       { A: "^[0-9.]+$", AAAA: "^[0-9a-f:.]+$", CNAME: "\\.$",
-        MX: "^[0-9]+ [^ ]+\\.$", CAA: "^[0-9]+ [a-z]+ \".*\"$", TXT: "^\".*\"$"
+        MX: "^[0-9]+ [^ ]*\\.$", CAA: "^[0-9]+ [a-z]+ \".*\"$", TXT: "^\".*\"$"
       } as $form
       | [ .domains[] | select(.name == $z) | .records[] | select(.type != "NS") ]
       | if length == 0 then error("no records for zone \($z) in print-ir output") else .[] end
@@ -37,7 +37,7 @@ expected() {
 }
 
 if [ "$zone" = --offline ]; then
-  zones=$(dnscontrol print-ir --config dnsconfig.js 2>/dev/null | jq -r '.domains[].name')
+  zones=$(dnscontrol print-ir --config dnsconfig.js | jq -r '.domains[].name')
   [ -n "$zones" ] || { echo "no zones in print-ir output" >&2; exit 1; }
   for z in $zones; do
     records=$(expected "$z")
