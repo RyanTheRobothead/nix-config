@@ -20,6 +20,7 @@
 }:
 let
   cfg = config.programs.plasma;
+  theme = import ../nixos/plasma-theme.nix { inherit pkgs; };
   configHome = config.xdg.configHome;
   baseline = "${config.xdg.stateHome}/plasma-drift";
   # plasmashellrc is part of the desktop layout, which plasma-drift doesn't cover
@@ -242,11 +243,29 @@ in
 
     # Dark mode. Plasma applies the rest of the theme from this at login.
     configFile.kdeglobals = lib.mkMerge [
-      { KDE.LookAndFeelPackage = "org.kde.breezedark.desktop"; }
+      {
+        KDE.LookAndFeelPackage = theme.lookAndFeel;
+        General.AccentColor = theme.accentColor;
+      }
       # The colours it generates from the theme. Resetting them would turn
       # newly opened apps light until the next login.
       themeColours
     ];
+
+    # Not workspace.cursor, which leaves the setting open to GUI changes
+    configFile.kcminputrc.Mouse.cursorTheme = theme.cursorTheme;
+    workspace.wallpaper = theme.wallpaper;
+    kscreenlocker.appearance.wallpaper = theme.wallpaper;
+
+    kscreenlocker.timeout = 15; # minutes; Plasma's default is 5
+
+    # Night Light, 18:00 to 06:00 (Plasma's default hours). Its other mode,
+    # sunset to sunrise, looks up the location online. Not
+    # kwin.nightLight, which writes the settings of an older Plasma.
+    configFile.kwinrc.NightColor.Active = true;
+    configFile.knighttimerc.General.Source = "Times";
+    # Added to plasma-manager's default list, which lacks it
+    resetFiles = lib.mkOptionDefault [ "knighttimerc" ];
 
     # Leave secrets to gnome-keyring (nixos/plasma.nix): ksecretd, KWallet's
     # own store, stays off, and KWallet uses org.freedesktop.secrets instead.
