@@ -1,5 +1,5 @@
 # Hex: local voice dictation. Hold Meta+Space, speak, and the text is pasted
-# into the focused app.
+# into the focused app. In a terminal, hold Meta+Shift+Space instead.
 { inputs, ... }:
 {
   imports = [ inputs.hex.homeManagerModules.hex ];
@@ -12,9 +12,13 @@
     installModel = true;
     # Not Hex's default, Ctrl+Alt+Space: letting go of Alt moves the focus to
     # the menu bar in Electron apps, and the text is lost. Changing it means
-    # changing its ID below too.
+    # changing its ID below too, as for the terminal one.
     shortcut = "super+space";
     settings = {
+      # Pastes with Ctrl+Shift+V, for terminals: Hex can't tell which app is
+      # focused under KDE. An experimental feature of Hex's.
+      "labs.terminal_paste_shortcut" = true;
+      terminal_paste_hotkey = "super+shift+space";
       # Its default has Alt too. The tray icon's menu can still do it.
       paste_last_hotkey = null;
       # Annotate, a screen capture tool, which takes F9 from every app
@@ -34,5 +38,8 @@
   # KDE keeps the shortcuts it has granted to apps in kglobalshortcutsrc,
   # which kde.nix resets. Without this it would ask about Hex's at every boot.
   # Hex puts the keys in the ID.
-  programs.plasma.shortcuts."anomaly.hex"."dictation-LOGO-space" = "Meta+Space";
+  programs.plasma.shortcuts."anomaly.hex" = {
+    "dictation-LOGO-space" = "Meta+Space";
+    "terminal-paste-SHIFT-LOGO-space" = "Meta+Shift+Space";
+  };
 }
