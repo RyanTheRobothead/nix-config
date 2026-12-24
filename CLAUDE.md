@@ -183,6 +183,21 @@ The EULA is accepted once by hand in any dev instance; the signed license is the
 all of them (`~/.local/share/foundry-dev/license.json`). proj setup hooks in `home.nix` build
 CSS and packs for `swnr` and `characters-without-number` worktrees.
 
+## Plasma desktop (aegis)
+
+KDE Plasma is configured only in `home-manager/kde.nix` (settings) and `nixos/plasma.nix`
+(session, keyring, portals). It stays close to stock: add a setting when it is wanted, one at a
+time, and never paste in `rc2nix` output. GUI changes don't last: undeclared settings are reset
+whenever the configuration is applied (including at boot), declared ones are locked, and panels,
+widgets and wallpaper are rebuilt at every login.
+
+```bash
+plasma-drift                 # settings changed in the GUI since Nix wrote them, by file and key
+```
+
+Secrets go to gnome-keyring under any desktop; KWallet's own store is off and KDE apps are
+passed through to it.
+
 ## Audiobook Ripping (aegis)
 
 `ripbook` rips multi-disc audiobook CDs into a single chaptered `.m4b` placed
