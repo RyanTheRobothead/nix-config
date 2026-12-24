@@ -42,6 +42,12 @@
     plasma-manager.inputs.nixpkgs.follows = "nixpkgs";
     plasma-manager.inputs.home-manager.follows = "home-manager";
 
+    # Hex, local voice dictation (home-manager/hex.nix). A release tag: its
+    # default branch is development.
+    hex.url = "github:anomalyco/hex/v3.9.1";
+    hex.inputs.nixpkgs.follows = "nixpkgs";
+    hex.inputs.home-manager.follows = "home-manager";
+
     # Discord bot for scheduling game nights (modules/nixos/schedule-bot.nix)
     schedule-bot.url = "github:RyanTheRobothead/schedule_bot";
     schedule-bot.inputs.nixpkgs.follows = "nixpkgs";
@@ -147,6 +153,7 @@
                     imports = [
                       ./home-manager/home.nix
                       ./home-manager/kde.nix
+                      ./home-manager/hex.nix
                     ];
                   };
                 }
