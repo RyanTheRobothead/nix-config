@@ -27,7 +27,9 @@ let
     lib.unique (lib.subtractLists cfg.resetFilesExclude cfg.resetFiles ++ lib.attrNames cfg.configFile)
   );
 
-  # Keys to leave as they are when the configuration is applied
+  # Keys to leave as they are when the configuration is applied. Not
+  # ColorSchemeHash: without it Plasma generates the colours again at the next
+  # login, which clears an accent colour picked in the GUI.
   keep =
     keys:
     lib.genAttrs keys (_: {
@@ -83,7 +85,6 @@ let
           ]
         )
     // {
-      General = keep [ "ColorSchemeHash" ];
       KDE = keep [
         "contrast"
         "frameContrast"
@@ -116,7 +117,8 @@ let
         awk -v shortcuts="$([[ $1 == */kglobalshortcutsrc ]] && echo 1)" '
           /^\[/ { group = $0; next }
           !NF || /^(_k_friendly_name|dbVersion|ColorSchemeHash|Version|ViewPropsTimestamp|contrast|frameContrast)=/ { next }
-          group ~ /^\[(Colors:|ColorEffects:|WM\]|Module-device_automounter|Tiling\]|Xwayland\]|Session: |KFileDialog Settings\]|MainWindow\])/ { next }
+          group ~ /^\[(Colors:|ColorEffects:|WM\]|Module-device_automounter|Tiling\]|Session: |KFileDialog Settings\]|MainWindow\])/ { next }
+          group == "[Xwayland]" && /^Scale=/ { next }
           group == "[Desktops]" && /^(Id_[0-9]+=|Number=1$|Rows=1$)/ { next }
           /^(LANG=en_US.UTF-8|(next|previous) activity=Meta\+(Shift\+)?A,none,.*)$/ { next }
           group ~ /InverseAction\]$/ { next }
@@ -150,6 +152,7 @@ let
     runtimeInputs = [
       pkgs.coreutils
       pkgs.gnugrep
+      pkgs.jq
       pkgs.kdePackages.libkscreen
     ];
     text = ''
@@ -161,31 +164,57 @@ let
           fi
         done
       }
-      args=()
       main=$(connector "DELL S3221QS")
       side=$(connector "DELL P2425H")
+
+      # kscreen-doctor exits 0 even when it couldn't apply something, so check
+      failed=0
+      expect() { # output, jq condition on it
+        if ! kscreen-doctor -j | jq -e --arg name "$1" \
+          ".outputs[] | select(.name == \$name) | $2" >/dev/null; then
+          echo "$1: not as declared: $2" >&2
+          failed=1
+        fi
+      }
+
+      layout=()
       if [ -n "$main" ]; then
-        args+=(
+        layout+=(
           "output.$main.enable"
           "output.$main.mode.3840x2160@60"
           "output.$main.scale.1.45"
           "output.$main.position.0,0"
           "output.$main.priority.1"
-          "output.$main.hdr.enable"
-          "output.$main.wcg.enable"
         )
       fi
       if [ -n "$side" ]; then
         # 3840 / 1.45, rounded up
         x=0
-        [ -z "$main" ] || x=2649
-        args+=(
+        priority=1
+        if [ -n "$main" ]; then
+          x=2649
+          priority=2
+        fi
+        layout+=(
           "output.$side.enable"
           "output.$side.position.$x,0"
-          "output.$side.priority.$([ -n "$main" ] && echo 2 || echo 1)"
+          "output.$side.priority.$priority"
         )
       fi
-      [ ''${#args[@]} -eq 0 ] || kscreen-doctor "''${args[@]}"
+      [ ''${#layout[@]} -gt 0 ] || exit 0
+      kscreen-doctor "''${layout[@]}"
+      # On its own, so that a refusal doesn't take the layout with it
+      [ -z "$main" ] || kscreen-doctor "output.$main.hdr.enable" "output.$main.wcg.enable"
+
+      sleep 1
+      if [ -n "$main" ]; then
+        expect "$main" '.enabled and .priority == 1 and .pos.x == 0 and (.scale - 1.45 | fabs) < 0.01'
+        expect "$main" '.hdr and .wcg'
+      fi
+      if [ -n "$side" ]; then
+        expect "$side" ".enabled and .priority == $priority and .pos.x == $x"
+      fi
+      exit "$failed"
     '';
   };
 
@@ -195,6 +224,10 @@ let
       ${configHome}/plasmashellrc \
       ${config.xdg.dataHome}/plasma-manager/last_run_desktop_script_*
   '';
+  # Both units below run once per login, so they don't use RemainAfterExit.
+  # Home Manager then starts them again whenever it activates during a
+  # session, which this skips.
+  beforePlasmashell = "${pkgs.runtimeShell} -c '! ${pkgs.systemd}/bin/systemctl --user --quiet is-active plasma-plasmashell.service'";
 in
 {
   programs.plasma = {
@@ -248,12 +281,10 @@ in
       Unit = {
         Description = "Reset the Plasma desktop layout to the declared one";
         Before = [ "plasma-plasmashell.service" ];
-        X-SwitchMethod = "keep-old";
       };
       Service = {
         Type = "oneshot";
-        # Not RemainAfterExit: it has to run again at the next login
-        ExecCondition = "${pkgs.runtimeShell} -c '! ${pkgs.systemd}/bin/systemctl --user --quiet is-active plasma-plasmashell.service'";
+        ExecCondition = beforePlasmashell;
         ExecStart = "${plasma-reset-layout}";
       };
       Install.WantedBy = [ "plasma-core.target" ];
@@ -269,6 +300,7 @@ in
       };
       Service = {
         Type = "oneshot";
+        ExecCondition = beforePlasmashell;
         ExecStart = "${plasma-monitors}/bin/plasma-monitors";
         TimeoutStartSec = 15;
       };

@@ -105,6 +105,9 @@
     xkb.variant = "";
   };
 
+  # Not left to the desktop: GNOME turns this on, Plasma doesn't.
+  hardware.bluetooth.enable = true;
+
   # Enable CUPS to print documents. No vendor drivers: network printers are
   # found over Avahi and driven driverless (IPP Everywhere / AirPrint).
   services.printing.enable = true;
