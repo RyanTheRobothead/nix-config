@@ -23,15 +23,19 @@ in
   programs.kde-pim.enable = false;
 
   # The login screen's theme: its user's own KDE settings. Copied, as Plasma
-  # adds the generated colours to them, and replaced at every boot.
+  # adds the generated colours to them, and replaced at every boot: C alone
+  # leaves an existing file as it is, so r removes it first.
   systemd.tmpfiles.settings.plasma-login-theme =
     let
       file = name: settings: {
-        "/var/lib/plasmalogin/.config/${name}"."C+" = {
-          user = "plasmalogin";
-          group = "plasmalogin";
-          mode = "0600";
-          argument = toString (ini.generate name settings);
+        "/var/lib/plasmalogin/.config/${name}" = {
+          r = { };
+          C = {
+            user = "plasmalogin";
+            group = "plasmalogin";
+            mode = "0600";
+            argument = toString (ini.generate name settings);
+          };
         };
       };
     in

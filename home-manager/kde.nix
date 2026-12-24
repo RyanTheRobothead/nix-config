@@ -264,6 +264,8 @@ in
     # kwin.nightLight, which writes the settings of an older Plasma.
     configFile.kwinrc.NightColor.Active = true;
     configFile.knighttimerc.General.Source = "Times";
+    # Added to plasma-manager's default list, which lacks it
+    resetFiles = lib.mkOptionDefault [ "knighttimerc" ];
 
     # Leave secrets to gnome-keyring (nixos/plasma.nix): ksecretd, KWallet's
     # own store, stays off, and KWallet uses org.freedesktop.secrets instead.
