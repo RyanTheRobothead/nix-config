@@ -28,11 +28,15 @@
     };
   };
 
-  # The portal holds Hex's shortcut, and a nightly upgrade can restart it. Hex
-  # would keep running without the shortcut, so restart it too.
-  systemd.user.services.hex.Unit = {
-    PartOf = [ "xdg-desktop-portal.service" ];
-    After = [ "xdg-desktop-portal.service" ];
+  # The portal holds Hex's shortcuts, and a nightly upgrade can stop and start
+  # it. Hex would keep running without them, so stop (PartOf) and start
+  # (WantedBy) it too.
+  systemd.user.services.hex = {
+    Unit = {
+      PartOf = [ "xdg-desktop-portal.service" ];
+      After = [ "xdg-desktop-portal.service" ];
+    };
+    Install.WantedBy = [ "xdg-desktop-portal.service" ];
   };
 
   # KDE keeps the shortcuts it has granted to apps in kglobalshortcutsrc,
