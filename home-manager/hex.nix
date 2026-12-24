@@ -19,7 +19,16 @@
       paste_last_hotkey = null;
       # Annotate, a screen capture tool, which takes F9 from every app
       "capture.enabled" = false;
+      # Open the microphone only while dictating, not for the whole session
+      release_microphone_while_idle = true;
     };
+  };
+
+  # The portal holds Hex's shortcut, and a nightly upgrade can restart it. Hex
+  # would keep running without the shortcut, so restart it too.
+  systemd.user.services.hex.Unit = {
+    PartOf = [ "xdg-desktop-portal.service" ];
+    After = [ "xdg-desktop-portal.service" ];
   };
 
   # KDE keeps the shortcuts it has granted to apps in kglobalshortcutsrc,

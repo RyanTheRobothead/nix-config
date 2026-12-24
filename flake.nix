@@ -43,7 +43,9 @@
     plasma-manager.inputs.home-manager.follows = "home-manager";
 
     # Hex, local voice dictation (home-manager/hex.nix). A release tag: its
-    # default branch is development.
+    # default branch is development. Renovate can't bump it, and Hex's own
+    # updater is off under Nix: change the tag by hand, then
+    # `just update-input hex`.
     hex.url = "github:anomalyco/hex/v3.9.1";
     hex.inputs.nixpkgs.follows = "nixpkgs";
     hex.inputs.home-manager.follows = "home-manager";
