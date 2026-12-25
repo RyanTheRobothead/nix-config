@@ -137,6 +137,7 @@ in
     ".config/alacritty/alacritty.toml".source = ./dotfiles/alacritty.toml;
     ".config/alacritty/themes/themes/everforest_dark.toml".source = ./dotfiles/everforest_dark.toml;
     ".config/opencode/opencode.json".source = ./dotfiles/opencode.json;
+    ".config/opencode/agents/advisor.md".source = ./dotfiles/opencode/agents/advisor.md;
     ".sops.yaml".source = ./dotfiles/.sops.yaml;
   };
 }
