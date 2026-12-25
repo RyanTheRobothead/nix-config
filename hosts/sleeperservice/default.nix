@@ -55,6 +55,12 @@
 
   # An upgrade that breaks one of these rolls itself back
   local.upgradeHealth = {
+    # Both at home, so its internet going out during an upgrade looks like
+    # being cut off: the next night puts that right. Cerberus drops pings.
+    peers = [
+      "aegis"
+      "homeassistant"
+    ];
     https = {
       ntfy = "https://ntfy.ryandlewis.dev/v1/health";
       headscale = "https://hs.ryandlewis.dev/health";

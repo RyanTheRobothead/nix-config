@@ -2,7 +2,7 @@
 # the tailnet only, so an upgrade that loses Tailscale, sshd or that firewall
 # rule leaves nothing but the Lish console.
 #
-# `upgrade-health` checks from inside (Tailscale, sshd, nginx) and asks
+# `upgrade-health` checks from inside (Tailscale, a tailnet peer, sshd, nginx) and asks
 # Aegis's Gatus what it sees from outside, which catches firewall mistakes.
 # `upgrade-guard` wraps the upgrade: it notes which checks pass, and if one of
 # those still fails some minutes after the switch, goes back to the system
@@ -37,9 +37,11 @@ let
       pkgs.bash
       pkgs.coreutils
       pkgs.curl
+      pkgs.iputils
       pkgs.jq
     ];
     text = ''
+      PEERS=(${lib.escapeShellArgs cfg.peers})
       GATUS_URL=${lib.escapeShellArg cfg.gatus.url}
       OUTSIDE=(${lib.escapeShellArgs cfg.gatus.endpoints})
       declare -A HTTPS=(${
@@ -71,6 +73,13 @@ let
 in
 {
   options.local.upgradeHealth = {
+    peers = lib.mkOption {
+      type = lib.types.nonEmptyListOf lib.types.str;
+      description = ''
+        Machines on the tailnet, one of which must answer a ping. More than
+        one, so that this host isn't blamed for the other being down.
+      '';
+    };
     https = lib.mkOption {
       type = lib.types.attrsOf (lib.types.strMatching "https://.+/.*");
       default = { };

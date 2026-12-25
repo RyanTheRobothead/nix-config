@@ -1,7 +1,7 @@
 # upgrade-health -- can this host still be reached and does it still serve?
 #
 # Read-only and needs no root. modules/infra/upgrade-health.nix injects the
-# settings (GATUS_URL, OUTSIDE, HTTPS) above this file.
+# settings (PEERS, GATUS_URL, OUTSIDE, HTTPS) above this file.
 #
 # Prints a line per check, "<ok|fail|unknown> <name> <detail>", and exits
 #   0  all ok
@@ -26,12 +26,13 @@ if [ "${1:-}" = --since ]; then
   shift 2
 fi
 
-all=(tailscale ssh)
+all=(tailscale tailnet ssh)
 for name in "${!HTTPS[@]}"; do all+=("https:$name"); done
 for key in "${OUTSIDE[@]}"; do all+=("outside:$key"); done
 if [ "${1:-}" = --list ]; then
   for name in "${all[@]}"; do
     case $name in
+    tailnet) echo "$name ${PEERS[*]}" ;;
     https:*) echo "$name ${HTTPS[${name#https:}]}" ;;
     outside:*) echo "$name $GATUS_URL" ;;
     *) echo "$name" ;;
@@ -63,6 +64,19 @@ check_tailscale() {
   else
     say fail tailscale "${state:-no answer from tailscaled}"
   fi
+}
+
+# Does any other machine answer over the tailnet? tailscaled can be online
+# while the host's own traffic goes nowhere, and then Gatus can't be asked.
+check_tailnet() {
+  local peer
+  for peer in "${PEERS[@]}"; do
+    if ping -c 2 -W 3 "$peer" >/dev/null 2>&1; then
+      say ok tailnet "$peer answers"
+      return
+    fi
+  done
+  say fail tailnet "no answer from ${PEERS[*]}"
 }
 
 # sshd's greeting on the tailnet address, from this host. That doesn't cross
@@ -120,6 +134,7 @@ check_outside() {
 for check; do
   case $check in
   tailscale) check_tailscale ;;
+  tailnet) check_tailnet ;;
   ssh) check_ssh ;;
   https:*) check_https "${check#https:}" ;;
   outside:*) check_outside "${check#outside:}" ;;

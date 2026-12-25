@@ -7,6 +7,7 @@
 # injected above this file.
 
 profile=/nix/var/nix/profiles/system
+before= # the system to go back to; set by finish
 
 begin() {
   local report rc deadline
@@ -71,21 +72,30 @@ verify() {
   done
 }
 
+reset_profile() {
+  nix-env -p "$profile" --set "$before" ||
+    echo "COULDN'T RESET THE SYSTEM PROFILE: it still names $(readlink -f "$profile")."
+}
+
 finish() {
-  local code=$1 before after newest
+  local code=$1 after newest
   before=$(<"$STATE/system")
   after=$(readlink -f /run/current-system)
   if [ "$after" = "$before" ]; then
     newest=$(readlink -f "$profile")
     if [ "$newest" = "$after" ]; then
-      echo "Nothing new to run."
-      # Main is what runs here again (a revert, say)
-      if [ "$code" = 0 ]; then rm -f "$REJECTED"; fi
+      if [ "$code" = 0 ]; then
+        echo "Nothing new to run."
+        # Main is what runs here again (a revert, say)
+        rm -f "$REJECTED"
+      else
+        echo "The upgrade failed before installing anything."
+      fi
     elif [ -e "$REJECTED" ]; then
       echo "Not rebooting into $newest: the last upgrade was rolled back, and nothing has"
       echo "held up since. Fix main, then deploy by hand (just deploy) and reboot."
       shutdown -c || true
-      nix-env -p "$profile" --set "$before"
+      reset_profile
       "$before/bin/switch-to-configuration" boot || echo "THE NEXT REBOOT MAY START $newest."
       exit 1
     elif [ "$code" = 0 ]; then
@@ -109,8 +119,10 @@ finish() {
   fi
 
   echo "Unhealthy after the upgrade: rolling back to $before."
-  echo "$before" >"$REJECTED"
-  nix-env -p "$profile" --set "$before"
+  # Nothing here may stop the switch back: not a full disk, nor a Nix database
+  # the new system's Nix has moved on
+  echo "$before" >"$REJECTED" || echo "Couldn't record the rollback; a new kernel's reboot won't be refused."
+  reset_profile
   "$before/bin/switch-to-configuration" switch || echo "The rollback's switch reported errors."
   if [ "$(readlink -f /run/current-system)" != "$before" ]; then
     # A bootloader that can't be written stops a switch before it activates

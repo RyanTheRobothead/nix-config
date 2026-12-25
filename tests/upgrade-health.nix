@@ -5,7 +5,7 @@
 # Gatus on another machine. Faked: nixos-rebuild's evaluation and build (it
 # takes the next system from /root/next) and tailscaled (eth1, the
 # machines' own network, stands in for tailscale0).
-{ lib, ... }:
+{ lib, pkgs, ... }:
 let
   # aegis is node 1, server 2 (alphabetical)
   tailnet = "192.168.1.2";
@@ -79,6 +79,7 @@ in
       };
 
       local.upgradeHealth = {
+        peers = [ "192.168.1.1" ];
         https.web = "https://web.test/";
         gatus = {
           url = "http://192.168.1.1:8090";
@@ -117,6 +118,18 @@ in
         no-sshd = variant { services.openssh.enable = lib.mkForce false; };
         no-nginx = variant { services.nginx.enable = lib.mkForce false; };
         no-tailscale = variant { environment.etc.tailscale-state.text = "Stopped"; };
+        # Online as far as tailscaled knows, but nothing gets out
+        cut-off = variant {
+          systemd.services.cut-off = {
+            wantedBy = [ "multi-user.target" ];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              ExecStart = "${pkgs.iptables}/bin/iptables -I OUTPUT -o eth1 -j DROP";
+              ExecStop = "${pkgs.iptables}/bin/iptables -D OUTPUT -o eth1 -j DROP";
+            };
+          };
+        };
         # On purpose: the check goes with it
         retired-nginx = variant {
           services.nginx.enable = lib.mkForce false;
@@ -221,6 +234,29 @@ in
 
     with subtest("losing Tailscale rolls back"):
         rolls_back("no-tailscale", "tailscale")
+
+    with subtest("being cut off from the tailnet rolls back"):
+        rolls_back("cut-off", "tailnet")
+
+    with subtest("a hand deploy after a rollback clears it"):
+        server.succeed("test -e /var/lib/upgrade-guard/rejected")
+        good = system("good")
+        server.succeed(f"nix-env -p /nix/var/nix/profiles/system --set {good}")
+        server.succeed(f"{good}/bin/switch-to-configuration switch")
+        assert upgrade(good)[0] == 0
+        server.fail("test -e /var/lib/upgrade-guard/rejected")
+        back_to_base()
+
+    with subtest("a rollback that can't write its records still switches back"):
+        frozen = "/nix/var/nix/profiles /var/lib/upgrade-guard"
+        server.succeed(f"echo '${pkgs.e2fsprogs}/bin/chattr +i {frozen}' > /root/during")
+        status, log = upgrade(system("no-sshd"))
+        server.succeed(f"rm /root/during; ${pkgs.e2fsprogs}/bin/chattr -i {frozen}")
+        assert status != 0 and "COULDN'T RESET THE SYSTEM PROFILE" in log
+        assert "Couldn't record the rollback" in log
+        assert "Rolled back; healthy again" in log
+        assert running() == base and boots(base)
+        back_to_base()
 
     with subtest("losing sshd rolls back"):
         rolls_back("no-sshd", "ssh")
