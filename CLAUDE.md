@@ -150,6 +150,54 @@ sudo -n restic-backblaze snapshots                                            # 
 
 `just backup` does the same for the user, through `backupctl`, which can't go on the list.
 
+### Deploying (agents)
+
+An agent the user is working with can apply merged `main` to a host ahead of its nightly run,
+by starting the same unit. sudo makes sure only `main` can be applied; the rest is up to you:
+
+- **Ask.** Deploy a host only when the user says to deploy that host, each time. Merging a PR, or
+  "run it", isn't that. In a batch, the user can agree to the runbook's deploy steps by name up
+  front (recorded in the project's Notes); those then need no second question.
+- **Leave to the user:** unmerged branches (`just switch`, `just deploy`), NixOS release upgrades,
+  anything that migrates state (a rollback doesn't undo that), restores, provision, deprovision
+  and reboots. So never start SleeperService's between 03:25 and 05:00: with a new kernel, it would
+  reboot.
+
+Before:
+
+1. CI is green on `main`'s head commit. Note its SHA.
+2. Tell the user which commits will go live, including Renovate's automerges.
+3. SleeperService: run a backup, and note its snapshot.
+4. Aegis: ask whether a branch is being tested there. The switch would replace it with `main`, so
+   if one is, stop, even at an agreed step. Then run `just kill-discord`.
+
+```bash
+sudo -n systemctl start nixos-upgrade.service                      # Aegis
+ssh sleeperservice sudo -n systemctl start nixos-upgrade.service   # SleeperService
+```
+
+After, and don't go by that command's exit status. A switch that restarts systemd or Tailscale cuts
+it off while the upgrade goes on, and an upgrade with a new kernel exits 0 without running it:
+
+1. Wait until `systemctl show -P ActiveState nixos-upgrade.service` is no longer `activating`. On
+   SleeperService that includes up to two minutes of health checks before the switch, five after
+   it, and five more after a rollback.
+2. Read `journalctl -u nixos-upgrade.service`. On SleeperService its last lines say how it went:
+   - "Healthy after the upgrade" or "Nothing new to run": fine, if the unit didn't fail.
+   - "waits for a reboot": it reboots itself at the next 03:40 run.
+   - "Rolled back": `main` broke it.
+   - "Not rebooting into": an earlier rollback blocks a new kernel. `main` may be fixed by now; the
+     user has to `just deploy sleeperservice` and reboot it.
+
+   Aegis has no such checks. If its kernel changed, tell the user it needs a reboot.
+3. `readlink -f /run/current-system` on the host is what the SHA you noted evaluates to:
+   `nix eval --raw github:RyanTheRobothead/nix-config/<sha>#nixosConfigurations.<host>.config.system.build.toplevel.outPath`.
+   If not, see whether something merged meanwhile, and tell the user it went live too.
+4. `systemctl --failed` is empty, and Gatus is green.
+
+If it failed or rolled back, report it and stop. The nightly run tries the same `main` again, so say
+that the commit at fault needs reverting before then.
+
 ## Projects and worktrees (proj)
 
 `proj` (`pkgs/proj/proj.py`, a stdlib + ruamel.yaml Python script) manages projects in

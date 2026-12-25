@@ -53,7 +53,11 @@
         "/mnt/aegis-storage"
         "/mnt/aegis-backup"
       ]
-  ++ [ "systemctl start restic-backups-backblaze.service" ];
+  ++ [
+    "systemctl start restic-backups-backblaze.service"
+    # Merged main only: the unit takes no flake (Deploying, in CLAUDE.md)
+    "systemctl start nixos-upgrade.service"
+  ];
 
   # Never reuse a cached ticket: an agent running as luckierdodge could otherwise
   # ride one left by a sudo typed in any of the user's terminals. Revert once
