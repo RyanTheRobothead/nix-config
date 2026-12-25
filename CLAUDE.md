@@ -153,7 +153,7 @@ sudo -n restic-backblaze snapshots                                            # 
 ### Deploying (agents)
 
 An agent the user is working with can apply merged `main` to a host ahead of its nightly run,
-by starting the same unit. Unattended agents never do. sudo makes sure only `main` can be
+by starting the same unit. sudo makes sure only `main` can be
 applied; the rest is up to you:
 
 - **Ask.** Deploy a host only when the user says to deploy that host, each time. Merging a PR, or
@@ -161,11 +161,12 @@ applied; the rest is up to you:
   front (recorded in the project's Notes); those then need no second question.
 - **Leave to the user:** unmerged branches (`just switch`, `just deploy`), NixOS release upgrades,
   anything that migrates state (a rollback doesn't undo that), restores, provision, deprovision
-  and reboots.
+  and reboots. So never start SleeperService's between 03:25 and 05:00: with a new kernel, it would
+  reboot.
 
 Before:
 
-1. CI is green on `main`'s head commit.
+1. CI is green on `main`'s head commit. Note its SHA.
 2. Tell the user which commits will go live, including Renovate's automerges.
 3. SleeperService: run a backup, and note its snapshot.
 4. Aegis: ask whether a branch is being tested there. The switch would replace it with `main`, so
@@ -180,12 +181,13 @@ After, and don't go by that command's exit status. A switch that restarts system
 it off while the upgrade goes on, and an upgrade with a new kernel exits 0 without running it:
 
 1. Wait until `systemctl show -P ActiveState nixos-upgrade.service` is no longer `activating`. On
-   SleeperService that includes up to five minutes of health checks, and as long again after a
-   rollback.
+   SleeperService that includes up to two minutes of health checks before the switch, five after
+   it, and five more after a rollback.
 2. Read `journalctl -u nixos-upgrade.service`: did it roll back, or is it waiting for a reboot?
    SleeperService reboots itself at the next 03:40 run; Aegis needs the user.
-3. `readlink -f /run/current-system` on the host is what `main` evaluates to:
-   `nix eval --refresh --raw github:RyanTheRobothead/nix-config#nixosConfigurations.<host>.config.system.build.toplevel.outPath`
+3. `readlink -f /run/current-system` on the host is what the SHA you noted evaluates to:
+   `nix eval --raw github:RyanTheRobothead/nix-config/<sha>#nixosConfigurations.<host>.config.system.build.toplevel.outPath`.
+   If not, see whether something merged meanwhile, and tell the user it went live too.
 4. `systemctl --failed` is empty, and Gatus is green.
 
 If it failed or rolled back, report it and stop: `main` is still broken, and the nightly run will
