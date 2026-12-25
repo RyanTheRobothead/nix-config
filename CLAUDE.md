@@ -121,6 +121,33 @@ pre-commit run
 
 The hooks will automatically run before each commit. Use `just fmt` or `nix fmt` to manually format Nix files.
 
+## Upgrades and rollback (sleeperservice)
+
+SleeperService's nightly `nixos-upgrade` rolls itself back if it breaks the way in
+(`modules/infra/upgrade-health.nix`): it notes which health checks pass before the switch, and if
+one of them still fails five minutes after it, returns to the previous system and fails, which
+alerts through ntfy. It can't undo state a new version migrated, and it doesn't cover upgrades
+that go through a reboot, or `just deploy`.
+
+```bash
+ssh sleeperservice upgrade-health                    # the checks, read-only, no root
+nix build -L .#checks.x86_64-linux.upgrade-health    # VM test (needs KVM; CI doesn't run it)
+```
+
+## Agents and sudo
+
+Agents run as luckierdodge and may use sudo without a password only for the exact commands in
+each host's `local.agentSudo.commands`; `modules/nixos/agent-sudo.nix` has the rules for adding
+one. Backups are on it, and may be run at any time:
+
+```bash
+sudo -n systemctl start restic-backups-backblaze.service                      # Aegis
+ssh sleeperservice sudo -n systemctl start restic-backups-backblaze.service   # SleeperService
+sudo -n restic-backblaze snapshots                                            # either host
+```
+
+`just backup` does the same for the user, through `backupctl`, which can't go on the list.
+
 ## Projects and worktrees (proj)
 
 `proj` (`pkgs/proj/proj.py`, a stdlib + ruamel.yaml Python script) manages projects in

@@ -114,6 +114,11 @@
         }
       );
 
+      # VM tests (KVM). CI builds the hosts only: run these with
+      # `nix build .#checks.x86_64-linux.<name>`
+      checks.x86_64-linux.upgrade-health =
+        nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest ./tests/upgrade-health.nix;
+
       # Your custom packages and modifications, exported as overlays
       overlays = import ./overlays { inherit inputs; };
       # Reusable nixos modules you might want to export

@@ -15,6 +15,8 @@
     ../../modules/infra/smokeping.nix
     ../../modules/infra/librespeed.nix
     ../../modules/infra/backup.nix
+    ../../modules/infra/upgrade-health.nix
+    ../../modules/nixos/agent-sudo.nix
   ];
 
   networking.hostName = "sleeperservice";
@@ -50,6 +52,28 @@
       fi
     '';
   };
+
+  # An upgrade that breaks one of these rolls itself back
+  local.upgradeHealth = {
+    https = {
+      ntfy = "https://ntfy.ryandlewis.dev/v1/health";
+      headscale = "https://hs.ryandlewis.dev/health";
+    };
+    # Aegis's (dockerfiles aegis/gatus/config.yaml)
+    gatus = {
+      url = "http://aegis:8090";
+      endpoints = [
+        "sleeperservice_ssh"
+        "sleeperservice_ntfy"
+      ];
+    };
+  };
+
+  # For agents on Aegis, over SSH
+  local.agentSudo.commands = [
+    "restic-backblaze snapshots"
+    "systemctl start restic-backups-backblaze.service"
+  ];
 
   sops.secrets.tailscale_authkey.sopsFile = ../../secrets/sleeperservice/host.yaml;
   sops.secrets.luckierdodge_password_hash = {
