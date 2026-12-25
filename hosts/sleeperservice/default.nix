@@ -79,6 +79,8 @@
   local.agentSudo.commands = [
     "restic-backblaze snapshots"
     "systemctl start restic-backups-backblaze.service"
+    # Merged main only: the unit takes no flake (Deploying, in CLAUDE.md)
+    "systemctl start nixos-upgrade.service"
   ];
 
   sops.secrets.tailscale_authkey.sopsFile = ../../secrets/sleeperservice/host.yaml;
