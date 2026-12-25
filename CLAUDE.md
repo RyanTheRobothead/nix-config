@@ -153,8 +153,7 @@ sudo -n restic-backblaze snapshots                                            # 
 ### Deploying (agents)
 
 An agent the user is working with can apply merged `main` to a host ahead of its nightly run,
-by starting the same unit. sudo makes sure only `main` can be
-applied; the rest is up to you:
+by starting the same unit. sudo makes sure only `main` can be applied; the rest is up to you:
 
 - **Ask.** Deploy a host only when the user says to deploy that host, each time. Merging a PR, or
   "run it", isn't that. In a batch, the user can agree to the runbook's deploy steps by name up
@@ -183,15 +182,21 @@ it off while the upgrade goes on, and an upgrade with a new kernel exits 0 witho
 1. Wait until `systemctl show -P ActiveState nixos-upgrade.service` is no longer `activating`. On
    SleeperService that includes up to two minutes of health checks before the switch, five after
    it, and five more after a rollback.
-2. Read `journalctl -u nixos-upgrade.service`: did it roll back, or is it waiting for a reboot?
-   SleeperService reboots itself at the next 03:40 run; Aegis needs the user.
+2. Read `journalctl -u nixos-upgrade.service`. On SleeperService its last lines say how it went:
+   - "Healthy after the upgrade" or "Nothing new to run": fine, if the unit didn't fail.
+   - "waits for a reboot": it reboots itself at the next 03:40 run.
+   - "Rolled back": `main` broke it.
+   - "Not rebooting into": an earlier rollback blocks a new kernel. `main` may be fixed by now; the
+     user has to `just deploy sleeperservice` and reboot it.
+
+   Aegis has no such checks. If its kernel changed, tell the user it needs a reboot.
 3. `readlink -f /run/current-system` on the host is what the SHA you noted evaluates to:
    `nix eval --raw github:RyanTheRobothead/nix-config/<sha>#nixosConfigurations.<host>.config.system.build.toplevel.outPath`.
    If not, see whether something merged meanwhile, and tell the user it went live too.
 4. `systemctl --failed` is empty, and Gatus is green.
 
-If it failed or rolled back, report it and stop: `main` is still broken, and the nightly run will
-try it again.
+If it failed or rolled back, report it and stop. The nightly run tries the same `main` again, so say
+that the commit at fault needs reverting before then.
 
 ## Projects and worktrees (proj)
 
