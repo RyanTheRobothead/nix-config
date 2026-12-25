@@ -36,6 +36,32 @@
     #    <sops-nix/modules/sops>
   ];
 
+  local.agentSudo.commands = [
+    "btrfs filesystem show"
+    "fdisk -l"
+    "ss -tulpn"
+    "restic-backblaze snapshots"
+  ]
+  ++
+    lib.concatMap
+      (mount: [
+        "btrfs scrub status ${mount}"
+        "btrfs filesystem usage ${mount}"
+        "btrfs device stats ${mount}"
+      ])
+      [
+        "/mnt/aegis-storage"
+        "/mnt/aegis-backup"
+      ]
+  ++ [ "systemctl start restic-backups-backblaze.service" ];
+
+  # Never reuse a cached ticket: an agent running as luckierdodge could otherwise
+  # ride one left by a sudo typed in any of the user's terminals. Revert once
+  # agents are sandboxed away from the user's ptys and zellij sessions.
+  security.sudo.extraConfig = ''
+    Defaults:luckierdodge timestamp_timeout=0
+  '';
+
   environment.systemPackages = with pkgs; [
     # openjdk17_headless
     wakeonlan
