@@ -9,20 +9,37 @@
 profile=/nix/var/nix/profiles/system
 
 begin() {
-  local report rc
-  mkdir -p "$STATE"
+  local report rc deadline
+  mkdir -p "$STATE" "$(dirname "$REJECTED")"
   readlink -f /run/current-system >"$STATE/system"
-  # A check that fails now can't cause a rollback later, so don't let a blip
-  # take one out
-  for try in 1 2 3; do
+  # Someone has moved the host on by hand since the rollback
+  if [ -e "$REJECTED" ] && [ "$(<"$REJECTED")" != "$(<"$STATE/system")" ]; then
+    rm "$REJECTED"
+  fi
+
+  deadline=$(($(date +%s) + SETTLE))
+  while true; do
     rc=0
     report=$(upgrade-health) || rc=$?
-    if [ "$rc" = 0 ] || [ "$try" = 3 ]; then break; fi
+    if [ "$rc" = 0 ] || [ "$(date +%s)" -ge "$deadline" ]; then break; fi
     sleep "$INTERVAL"
   done
   echo "Health before the upgrade:"
   echo "$report"
-  awk '$1 == "ok" { print $2 }' <<<"$report" >"$STATE/checks"
+  # A check that fails now can't cause a rollback later. Each is kept with
+  # what it asks for, as --list prints it.
+  upgrade-health --list |
+    awk 'NR == FNR { if ($1 == "ok") ok[$2] = 1; next } $1 in ok' <(echo "$report") - >"$STATE/checks"
+}
+
+# The recorded checks that the new system still defines the same way
+still_wanted() {
+  local new=/run/current-system/sw/bin/upgrade-health list
+  if [ -x "$new" ] && list=$("$new" --list) && [ -n "$list" ]; then
+    { grep -Fx -f <(echo "$list") "$STATE/checks" || true; } | cut -d' ' -f1
+  else
+    cut -d' ' -f1 "$STATE/checks"
+  fi
 }
 
 # Wait for the recorded checks to pass twice in a row
@@ -58,12 +75,19 @@ finish() {
   local code=$1 before after newest
   before=$(<"$STATE/system")
   after=$(readlink -f /run/current-system)
-  mapfile -t checks <"$STATE/checks"
-
   if [ "$after" = "$before" ]; then
     newest=$(readlink -f "$profile")
     if [ "$newest" = "$after" ]; then
       echo "Nothing new to run."
+      # Main is what runs here again (a revert, say)
+      if [ "$code" = 0 ]; then rm -f "$REJECTED"; fi
+    elif [ -e "$REJECTED" ]; then
+      echo "Not rebooting into $newest: the last upgrade was rolled back, and nothing has"
+      echo "held up since. Fix main, then deploy by hand (just deploy) and reboot."
+      shutdown -c || true
+      nix-env -p "$profile" --set "$before"
+      "$before/bin/switch-to-configuration" boot || echo "THE NEXT REBOOT MAY START $newest."
+      exit 1
     elif [ "$code" = 0 ]; then
       echo "Still running $after; the newest generation, $newest, waits for a reboot."
     else
@@ -71,24 +95,28 @@ finish() {
     fi
     exit "$code"
   fi
+  mapfile -t checks < <(still_wanted)
   if [ "${#checks[@]}" = 0 ]; then
-    echo "No health check passed before the upgrade, so none is held against it."
+    echo "No health check that passed before still applies, so none is held against it."
     exit "$code"
   fi
 
   echo "Now running $after. Checking its health:"
   if verify; then
     echo "Healthy after the upgrade."
+    rm -f "$REJECTED"
     exit "$code"
   fi
 
   echo "Unhealthy after the upgrade: rolling back to $before."
+  echo "$before" >"$REJECTED"
   nix-env -p "$profile" --set "$before"
   "$before/bin/switch-to-configuration" switch || echo "The rollback's switch reported errors."
   if [ "$(readlink -f /run/current-system)" != "$before" ]; then
     # A bootloader that can't be written stops a switch before it activates
     # anything; getting back in matters more
     "$before/bin/switch-to-configuration" test || true
+    echo "THE NEXT REBOOT MAY START $after: the boot loader wasn't updated."
   fi
   if verify; then
     echo "Rolled back; healthy again. The next upgrade tries again until main is fixed."

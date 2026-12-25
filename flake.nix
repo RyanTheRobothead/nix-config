@@ -114,9 +114,9 @@
         }
       );
 
-      # VM tests (KVM). CI builds the hosts only: run these with
-      # `nix build .#checks.x86_64-linux.<name>`
-      checks.x86_64-linux.upgrade-health =
+      # VM tests: minutes each, and they need KVM, so neither CI nor `nix
+      # flake check` runs them. `nix build -L .#tests.<name>`
+      legacyPackages.x86_64-linux.tests.upgrade-health =
         nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest ./tests/upgrade-health.nix;
 
       # Your custom packages and modifications, exported as overlays

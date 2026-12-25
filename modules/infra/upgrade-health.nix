@@ -6,10 +6,18 @@
 # Aegis's Gatus what it sees from outside, which catches firewall mistakes.
 # `upgrade-guard` wraps the upgrade: it notes which checks pass, and if one of
 # those still fails some minutes after the switch, goes back to the system
-# that ran before and fails the unit, which alerts.
+# that ran before and fails the unit, which alerts. Until a later upgrade
+# holds up, it also refuses to reboot into a new kernel, which would let in
+# unchecked what it just turned away; `just deploy` gets past that.
+#
+# A change that drops or redefines a check here isn't held to the old one.
 #
 # Not covered:
-# - An upgrade that goes through a reboot (new kernel or initrd).
+# - An upgrade that goes through a reboot (new kernel or initrd), unless the
+#   one before it was rolled back.
+# - A switch that never returns: the checks start after it.
+# - Stopping the unit, or shutting down, before the checks are done: the new
+#   system stays.
 # - `just deploy`, where someone is watching.
 # - State a new version migrated: only the system goes back.
 # - A login refused by a sshd that answers.
@@ -46,11 +54,15 @@ let
     runtimeInputs = [
       health
       config.nix.package
+      config.systemd.package # shutdown
       pkgs.coreutils
       pkgs.gawk
+      pkgs.gnugrep
     ];
     text = ''
       STATE=/run/upgrade-guard
+      REJECTED=/var/lib/upgrade-guard/rejected
+      SETTLE=${toString cfg.settle}
       TIMEOUT=${toString cfg.timeout}
       INTERVAL=${toString cfg.interval}
     ''
@@ -80,6 +92,14 @@ in
       default = 300;
       description = "Seconds an upgraded system gets to become healthy.";
     };
+    settle = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 130;
+      description = ''
+        Seconds a check that fails before the upgrade gets to recover, so
+        that a blip doesn't leave it out: two of Gatus's minutes.
+      '';
+    };
     interval = lib.mkOption {
       type = lib.types.ints.positive;
       default = 10;
@@ -96,6 +116,7 @@ in
     systemd.services.nixos-upgrade.script = lib.mkBefore ''
       ${lib.getExe guard} begin
       trap 'code=$?; trap - EXIT; ${lib.getExe guard} finish "$code"' EXIT
+      trap 'trap - EXIT; exit 143' TERM
     '';
   };
 }

@@ -11,6 +11,7 @@
 usage() {
   cat >&2 <<EOT
 Usage: upgrade-health [--since <epoch seconds>] [<check>...]
+       upgrade-health --list     each check and what it asks for
 
   --since   only count outside results newer than this
   <check>   only run these (default: all)
@@ -28,6 +29,16 @@ fi
 all=(tailscale ssh)
 for name in "${!HTTPS[@]}"; do all+=("https:$name"); done
 for key in "${OUTSIDE[@]}"; do all+=("outside:$key"); done
+if [ "${1:-}" = --list ]; then
+  for name in "${all[@]}"; do
+    case $name in
+    https:*) echo "$name ${HTTPS[${name#https:}]}" ;;
+    outside:*) echo "$name $GATUS_URL" ;;
+    *) echo "$name" ;;
+    esac
+  done
+  exit 0
+fi
 [ $# -gt 0 ] || set -- "${all[@]}"
 
 failed=0

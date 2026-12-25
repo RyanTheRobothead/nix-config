@@ -54,11 +54,12 @@ in
       imports = [ ../modules/infra/upgrade-health.nix ];
 
       services.tailscale.package = pkgs.writeShellScriptBin "tailscale" ''
-        echo '{"BackendState":"Running","TailscaleIPs":["${tailnet}"],"Self":{"Online":true}}'
+        state=$(cat /etc/tailscale-state 2>/dev/null || echo Running)
+        echo "{\"BackendState\":\"$state\",\"TailscaleIPs\":[\"${tailnet}\"],\"Self\":{\"Online\":true}}"
       '';
 
-      # The VM's disk can't take one, and nothing here reboots
-      boot.loader.grub.enable = lib.mkForce false;
+      # A real GRUB, to see what a reboot would start
+      virtualisation.useBootLoader = true;
 
       services.openssh = {
         enable = true;
@@ -83,6 +84,7 @@ in
           url = "http://192.168.1.1:8090";
           endpoints = [ "server_ssh" ];
         };
+        settle = 12;
         timeout = 30;
         interval = 2;
       };
@@ -114,6 +116,20 @@ in
         good = variant { environment.etc.upgraded.text = "yes"; };
         no-sshd = variant { services.openssh.enable = lib.mkForce false; };
         no-nginx = variant { services.nginx.enable = lib.mkForce false; };
+        no-tailscale = variant { environment.etc.tailscale-state.text = "Stopped"; };
+        # On purpose: the check goes with it
+        retired-nginx = variant {
+          services.nginx.enable = lib.mkForce false;
+          local.upgradeHealth.https = lib.mkForce { };
+        };
+        no-sshd-failing-unit = variant {
+          services.openssh.enable = lib.mkForce false;
+          systemd.services.broken = {
+            wantedBy = [ "multi-user.target" ];
+            serviceConfig.Type = "oneshot";
+            script = "exit 1";
+          };
+        };
         firewalled = variant {
           networking.firewall.interfaces.eth1.allowedTCPPorts = lib.mkForce [ ];
         };
@@ -169,6 +185,15 @@ in
         print(log)
         return status, log
 
+    def boots(target):
+        """Is this what GRUB starts by default?"""
+        entry = server.succeed("grep -m1 -A20 '^menuentry' /boot/grub/grub.cfg")
+        return f"init={target}/init" in entry
+
+    def reset_clock():
+        now = aegis.succeed("date +%s").strip()
+        server.succeed(f"date -s @{now}")
+
     def back_to_base():
         server.succeed(f"nix-env -p /nix/var/nix/profiles/system --set {base}")
         server.succeed(f"{base}/bin/switch-to-configuration switch")
@@ -180,7 +205,7 @@ in
         assert status != 0, "a rollback must fail the unit, for its alert"
         assert re.search(rf"^fail {check} ", log, re.M), f"{check} should have failed"
         assert "Rolled back; healthy again" in log
-        assert running() == base and newest() == base
+        assert running() == base and newest() == base and boots(base)
         server.succeed("upgrade-health")
 
     with subtest("nothing new"):
@@ -191,13 +216,44 @@ in
         status, log = upgrade(system("good"))
         assert status == 0 and "Healthy after the upgrade" in log
         assert running() == system("good") == newest()
+        assert boots(system("good"))
         back_to_base()
+
+    with subtest("losing Tailscale rolls back"):
+        rolls_back("no-tailscale", "tailscale")
 
     with subtest("losing sshd rolls back"):
         rolls_back("no-sshd", "ssh")
 
+    with subtest("so does losing it in a switch that fails"):
+        rolls_back("no-sshd-failing-unit", "ssh")
+
+    with subtest("after a rollback, no reboot into a new initrd"):
+        server.succeed("date -s 04:00")
+        status, log = upgrade(system("new-initrd"))
+        reset_clock()
+        assert status != 0 and "Not rebooting into" in log
+        server.fail("test -e /run/systemd/shutdown/scheduled")
+        assert running() == base == newest() and boots(base)
+
+    with subtest("until an upgrade holds up"):
+        status, log = upgrade(system("good"))
+        assert status == 0
+        server.fail("test -e /var/lib/upgrade-guard/rejected")
+        back_to_base()
+
+    with subtest("retiring nginx along with its check stays"):
+        status, log = upgrade(system("retired-nginx"))
+        assert status == 0 and "Healthy after the upgrade" in log
+        assert running() == system("retired-nginx")
+        back_to_base()
+
     with subtest("losing nginx rolls back"):
         rolls_back("no-nginx", "https:web")
+        # Main reverted to what runs: nothing is held against the next one
+        server.succeed("test -e /var/lib/upgrade-guard/rejected")
+        assert upgrade(base)[0] == 0
+        server.fail("test -e /var/lib/upgrade-guard/rejected")
 
     with subtest("a firewall mistake rolls back, on what Gatus sees"):
         status, log = upgrade(system("firewalled"))
@@ -227,6 +283,24 @@ in
         assert running() == system("good")
         server.succeed(f"rm /root/during; iptables -D {drop}")
         back_to_base()
+
+    with subtest("nor does it being away all along"):
+        aegis.succeed("systemctl stop gatus")
+        status, log = upgrade(system("good"))
+        assert status == 0 and "Healthy after the upgrade" in log
+        assert running() == system("good")
+        aegis.succeed("systemctl start gatus")
+        back_to_base()
+
+    with subtest("a rollback that doesn't help says so, once"):
+        block = "INPUT -i eth1 -p tcp --dport 22 -j DROP"
+        server.succeed(f"echo '/run/current-system/sw/bin/iptables -I {block}' > /root/during")
+        status, log = upgrade(system("good"))
+        assert status != 0 and "Rolled back, but still unhealthy" in log
+        assert log.count("rolling back to") == 1 and running() == base
+        server.succeed(f"rm /root/during; iptables -D {block}")
+        server.succeed("rm /var/lib/upgrade-guard/rejected")
+        server.wait_until_succeeds("upgrade-health", timeout=60)
 
     with subtest("a new initrd by day waits for the night's reboot"):
         server.succeed("date -s 12:00")
