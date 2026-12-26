@@ -240,6 +240,13 @@ never killed. Agents must not drive these sessions: they are the user's terminal
 `nix build .#projTool` runs `pkgs/proj/test.sh` against throwaway repos, with a fake `zellij`
 first on PATH; add a case there when changing behaviour.
 
+## OpenCode agents
+
+`home-manager/dotfiles/opencode/agents/` holds global OpenCode agents, each linked into
+`~/.config/opencode/agents/` by a line in `home-manager/home.nix`. `advisor` is a read-only
+subagent on a stronger model, for reviewing a plan before it is implemented or for advice on a hard
+decision. Ask for it by name, e.g. "have the advisor review the spec in README.md".
+
 ## Foundry dev instances (foundry-dev)
 
 `foundry-dev` (`pkgs/foundry-dev/foundry_dev.py`, options in `modules/home-manager/foundry-dev.nix`)
