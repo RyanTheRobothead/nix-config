@@ -28,6 +28,7 @@
     ./plasma.nix
     # aegis is the only host with an optical drive
     ../modules/nixos/audiobook-ripper.nix
+    ../modules/nixos/drives.nix
     ../modules/nixos/esphome-builder.nix
     ../modules/nixos/low-disk.nix
     ../modules/nixos/renovate.nix
@@ -242,6 +243,20 @@
       "r"
       "uid=1000"
     ];
+  };
+
+  # The USB enclosure's drives. The two in aegis-storage are always in use.
+  local.drives = {
+    aegis-storage-1.device = "/dev/disk/by-id/ata-WXH722018ALE601_3WG6WWXW";
+    aegis-storage-2.device = "/dev/disk/by-id/ata-WXH722018ALE601_3WGG72XW";
+    aegis-backup = {
+      device = "/dev/disk/by-id/ata-ST8000NM0045-1RL112_ZA1ECP5P";
+      sleep = true;
+    };
+    jaina-disk-2 = {
+      device = "/dev/disk/by-id/ata-ST10000VN000-3AK101_WP029SQQ";
+      sleep = true;
+    };
   };
 
   # Enable Btrfs scrubbing (data integrity checks)

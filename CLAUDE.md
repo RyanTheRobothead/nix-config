@@ -143,6 +143,14 @@ stays low, and once when it recovers to 5% above that. The Saturday 03:30 backup
 archive (about 158 GB) there: raise the threshold as that grows. Its test, `low-disk-test.sh`, runs
 as part of building the host.
 
+## Enclosure drives (aegis)
+
+`modules/nixos/drives.nix` looks after the drives in the USB enclosure (`local.drives` in
+`nixos/aegis.nix`, by serial). `drive-sleep` puts the backup disk and jaina-disk-2 to sleep after 20
+minutes without I/O; `drive-temps` posts to ntfy's `alerts` topic at 60 °C or more, at once from
+65 °C. Neither wakes a sleeping drive. Don't rely on `hdparm -S`: this enclosure's USB bridge
+ignores it. Reading a drive's state without waking it: `smartctl --nocheck=standby -i <device>`.
+
 ## Agents and sudo
 
 Agents run as luckierdodge and may use sudo without a password only for the exact commands in
