@@ -13,7 +13,7 @@ restic-backblaze snapshots --latest 3
 
 echo "== $(date -Is) part 1: restore one small file and compare"
 F=/home/luckierdodge/repos/nix-config/flake.nix
-restic-backblaze restore latest --target "$DEST/quick" --include "$F"
+restic-backblaze restore latest --path /home/luckierdodge/repos --target "$DEST/quick" --include "$F"
 if cmp "$DEST/quick$F" "$F"; then
   echo "flake.nix matches live copy"
 else
@@ -21,14 +21,14 @@ else
 fi
 
 echo "== $(date -Is) part 2: stream the volume tarball, extract Vaultwarden only"
-TARBALL=$(restic-backblaze ls latest /mnt/aegis-backup/volumes | grep '\.tar\.gz$' | sort | tail -1 || true)
+TARBALL=$(restic-backblaze ls latest --path /mnt/aegis-backup /mnt/aegis-backup/volumes | grep '\.tar\.gz$' | sort | tail -1 || true)
 if [ -z "$TARBALL" ]; then
   echo "FAIL: no volume tarball under /mnt/aegis-backup/volumes in the latest snapshot"
   exit 1
 fi
 echo "tarball: $TARBALL"
 mkdir -p "$DEST/vw"
-restic-backblaze dump latest "$TARBALL" \
+restic-backblaze dump latest --path /mnt/aegis-backup "$TARBALL" \
   | tar -xz -C "$DEST/vw" --wildcards '*vaultwarden/data/*'
 
 echo "== $(date -Is) checks"

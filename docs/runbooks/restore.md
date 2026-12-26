@@ -49,15 +49,16 @@ and B2 credentials set.
 
 ```bash
 sudo restic-backblaze snapshots
-sudo restic-backblaze ls latest /mnt/aegis-backup/volumes   # list volume tarballs
+# Always say which `latest`: --path for the nightly one, --tag for aegis-data
+sudo restic-backblaze ls latest --path /mnt/aegis-backup /mnt/aegis-backup/volumes   # list volume tarballs
 
 # One file or directory from ~/repos
-sudo restic-backblaze restore latest --target /var/tmp/restore \
-  --include /home/luckierdodge/repos/nix-config
+sudo restic-backblaze restore latest --path /home/luckierdodge/repos \
+  --target /var/tmp/restore --include /home/luckierdodge/repos/nix-config
 
 # One service from the volume tarball, streamed without writing the tarball to disk
 TARBALL=/mnt/aegis-backup/volumes/backup-YYYY-MM-DDT03-30-00.tar.gz
-sudo restic-backblaze dump latest "$TARBALL" \
+sudo restic-backblaze dump latest --path /mnt/aegis-backup "$TARBALL" \
   | sudo tar -xz -C /var/tmp/restore --wildcards '*vaultwarden/data/*'
 ```
 
