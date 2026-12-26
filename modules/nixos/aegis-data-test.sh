@@ -22,12 +22,11 @@ tokens=0
 for arg; do
   if [[ "$arg" == @/dev/fd/* && "$(cat "${arg#@}")" == "Authorization: Bearer secret" ]]; then
     tokens=$((tokens + 1))
-  elif [[ "$arg" == @/* && "$arg" != @/dev/fd/* ]]; then
-    body=${arg#@}
   fi
 done
 ((tokens == 1)) || { echo "no token" >&2; exit 1; }
-jq -r '"\(.topic)/\(.priority)" + if .message | test("Sent late") then "/late" else "" end' "$body" >>"$WORK/posts"
+[[ " $* " == *" --data-binary @- "* ]] || exit 1
+jq -r '"\(.topic)/\(.priority)" + if .message | test("Sent late") then "/late" else "" end' >>"$WORK/posts"
 FAKE
 # containers/NAME holds "up" or "down". Everything that happens goes in events.
 fake docker <<'FAKE'
@@ -36,12 +35,21 @@ cd "$WORK/containers"
 case $1 in
   ps) [[ "$*" == "ps --filter label=stop=true --format {{.Names}}" ]] || exit 9; grep -lx up -- * || true ;;
   info) ;;
-  inspect) [[ -e "$2" ]] ;;
+  inspect)
+    [[ "$2 $3" == "--format {{.State.Running}}" ]] || exit 9
+    [[ -e "$4" ]] || exit 1
+    if [[ "$(cat "$4")" == up ]]; then echo true; else echo false; fi ;;
   stop | start)
     action=$1; shift
     echo "$action $*" >>"$WORK/events"
     for name; do
       [[ -e "$name" && ! -e "$WORK/stuck-$action-$name" ]] || exit 1
+      # Still stopping, from a caller that died: "already running", for now
+      if [[ $action == start && -e "$WORK/stopping-$name" ]]; then
+        rm "$WORK/stopping-$name"
+        (sleep 0.5; echo down >"$name") &
+        exit 0
+      fi
       if [[ $action == stop ]]; then echo down >"$name"; else echo up >"$name"; fi
     done ;;
   *) exit 9 ;;
@@ -66,6 +74,10 @@ if [[ $where == b2 && ( "$mode" != final-* || $kind == final ) ]]; then
     hang) exec sleep 300 ;;
   esac
 fi
+if [[ "$args" == *" copy "* && -e "$WORK/during-copy" ]]; then
+  "$REAL_RESTIC" "$@" || exit
+  exec bash "$WORK/during-copy"
+fi
 if [[ -e "$WORK/skip-files" && $kind == final ]]; then
   "$REAL_RESTIC" "$@" || exit
   exit 3
@@ -76,7 +88,7 @@ FAKE
 export DATA=$work/data B2=$work/b2 LOCAL=$work/enclosure/repo LOCAL_MOUNT=$work/enclosure
 export STATE_DIRECTORY=$work/state RUNTIME_DIRECTORY=$work/run CREDENTIALS_DIRECTORY=$work/creds
 export NTFY_URL=http://ntfy.invalid STOP_LABEL=stop=true STOP_LAST="db broker"
-export KEEP="--keep-daily 7 --keep-weekly 4" WARM_LIMIT=10s B2_LIMIT=10s LOCAL_LIMIT=60s RETRY_DELAY=0
+export KEEP="--keep-daily 7 --keep-weekly 4" WARM_LIMIT=10s B2_LIMIT=10s LOCAL_LIMIT=60s RETRY_DELAY=0 SETTLE=1
 export RESTIC_PASSWORD_FILE=$work/password RESTIC_CACHE_DIR=$work/cache
 echo password >"$RESTIC_PASSWORD_FILE"
 "$REAL_RESTIC" -q -r "$B2" init
@@ -86,7 +98,7 @@ problem() { echo "FAILED: $what: $*"; bad=1; failed=1; }
 # scenario WHAT: fresh containers, new data, everything working
 scenario() {
   what=$1 bad=0
-  rm -f "$work"/{b2-mode,offline,unmounted,docker-down,skip-files} "$work"/stuck-*
+  rm -f "$work"/{b2-mode,offline,unmounted,docker-down,skip-files} "$work"/stuck-* "$work"/stopping-*
   local name
   for name in db broker web app; do echo up >"$work/containers/$name"; done
   : >"$work/events"
@@ -185,8 +197,9 @@ echo down >"$work/b2-mode"
 touch "$work/offline"
 does run 0
 rm "$work/b2-mode" "$work/offline"
-does sync 0 "alerts/3/late alerts/2"
-does sync 0
+does watch 0 alerts/3/late
+does sync 0 alerts/2
+does watch 0
 all_up; ok
 
 scenario "the enclosure is off, B2 works"
@@ -246,15 +259,82 @@ does start 0
 [[ ! -s "$work/events" ]] || problem "started containers in the middle of a backup"
 kill -KILL -- "-$pid"
 wait "$pid" 2>/dev/null || true
-does start 0
+# systemd gives ExecStopPost no credentials
+(unset CREDENTIALS_DIRECTORY; does start 0; exit "$bad") || bad=1 failed=1
 happened "${START[@]}"
 all_up; ok
+
+scenario "killed while docker was still stopping one"
+printf 'app\ndb\nweb\n' >"$STATE_DIRECTORY/stopped"
+touch "$work/stopping-web"
+does start 0
+sleep 1
+all_up; ok
+
+scenario "the previous run left one down"
+echo web >"$STATE_DIRECTORY/stopped"
+echo down >"$work/containers/web"
+does run 0
+all_up; ok
+
+scenario "and it can't be started: the next run doesn't forget it"
+echo web >"$STATE_DIRECTORY/stopped"
+echo down >"$work/containers/web"
+touch "$work/stuck-start-web"
+does run 0
+grep -qx web "$STATE_DIRECTORY/stopped" || problem "forgot it"
+does watch 0
+touch -d '-31 minutes' "$STATE_DIRECTORY/stopped"
+does watch 0 alerts/5
+does watch 0
+rm "$work/stuck-start-web"
+does watch 0
+[[ ! -e "$STATE_DIRECTORY/stopped" ]] || problem "kept the list"
+all_up; ok
+
+scenario "a backup falls back while a sync to B2 is under way"
+echo down >"$work/b2-mode"
+does run 0 alerts/3
+rm "$work/b2-mode"
+since=$(cut -d' ' -f1 "$STATE_DIRECTORY/pending-b2")
+cat >"$work/during-copy" <<'DURING'
+rm "$WORK/during-copy"
+echo more >>"$DATA/file"
+"$REAL_RESTIC" -q -r "$LOCAL" backup --tag aegis-data "$DATA"
+echo "$(cut -d' ' -f1 "$STATE_DIRECTORY/pending-b2") another" >"$STATE_DIRECTORY/pending-b2"
+DURING
+does sync 0
+[[ -e "$STATE_DIRECTORY/pending-b2" ]] || problem "took the newer one for copied"
+does sync 0 alerts/2
+newest_is_current "$B2"
+all_up; ok
+
+scenario "a stale lock on the local repository, B2 down"
+"$REAL_RESTIC" -r "$LOCAL" check --read-data >/dev/null 2>&1 &
+pid=$!
+until [[ -n "$(ls "$LOCAL/locks")" ]]; do sleep 0.02; done
+kill -KILL "$pid"
+wait "$pid" 2>/dev/null || true
+echo down >"$work/b2-mode"
+does run 0 alerts/3
+newest_is_current "$LOCAL"
+rm "$work/b2-mode"
+does sync 0 alerts/2
+all_up; ok
+
+scenario "retention"
+tagged() { "$REAL_RESTIC" -r "$1" snapshots --tag "$2" --json | jq length; }
+# All of one day: the newest is kept, and restic always keeps the oldest too
+[[ $(tagged "$LOCAL" aegis-data) == 2 ]] || problem "local snapshots: $(tagged "$LOCAL" aegis-data)"
+[[ $(tagged "$LOCAL" aegis-data-live) == 1 ]] || problem "local live snapshots: $(tagged "$LOCAL" aegis-data-live)"
+[[ $(tagged "$B2" aegis-data-live) == 1 ]] || problem "B2 live snapshots: $(tagged "$B2" aegis-data-live)"
+ok
 
 scenario "a container won't start; another was removed"
 printf 'db\nweb\ngone\n' >"$STATE_DIRECTORY/stopped"
 echo down >"$work/containers/web"
 touch "$work/stuck-start-web"
-does start 1 alerts/5
+does start 1
 [[ -e "$STATE_DIRECTORY/stopped" ]] || problem "forgot which"
 rm "$work/stuck-start-web"
 does start 0
@@ -263,6 +343,8 @@ all_up; ok
 
 scenario "nothing reached B2 for eight days"
 echo $(($(date +%s) - 8 * 86400)) >"$STATE_DIRECTORY/last-b2"
+does check 0 alerts/4
+: >"$STATE_DIRECTORY/last-b2"
 does check 0 alerts/4
 ok
 

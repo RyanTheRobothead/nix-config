@@ -336,7 +336,10 @@
     ];
 
     # Structural check after every backup; uses the local cache, so it's cheap
-    checkOpts = [ "--with-cache" ];
+    checkOpts = [
+      "--with-cache"
+      "--retry-lock 2h"
+    ];
   };
 
   # Fail the backup if the disk isn't mounted, rather than snapshotting an

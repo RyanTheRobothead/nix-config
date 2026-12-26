@@ -7,11 +7,14 @@
 #   takes over. ExecStopPost starts the containers however it ends, and
 #   aegis-data-start does so after a crash or power cut.
 # - aegis-data-sync, after it and hourly: copies snapshots to whichever
-#   repository lacks them, and sends alerts that couldn't be sent.
+#   repository lacks them.
+# - aegis-data-watch, every ten minutes: starts containers left down, alerts
+#   when they stay down, and sends alerts that couldn't be sent.
 # - aegis-data-check, daily: alerts when a copy is overdue, also when the
 #   backup never ran.
 #
-# Restoring: docs/runbooks/restore.md.
+# Restoring: docs/runbooks/restore.md. The script's test is part of building
+# this host; the units have a VM test, `nix build -L .#tests.aegis-data`.
 {
   config,
   lib,
@@ -28,6 +31,7 @@ let
       nightly.package
       pkgs.coreutils
       pkgs.curl
+      pkgs.findutils
       pkgs.jq
       pkgs.util-linux # flock, mountpoint
     ];
@@ -103,7 +107,13 @@ in
       startAt = "Sat 05:00";
       onSuccess = [ "aegis-data-sync.service" ];
       onFailure = [ "aegis-data-failed.service" ];
-      serviceConfig.ExecStopPost = "${lib.getExe tool} start";
+      serviceConfig = {
+        ExecStopPost = "${lib.getExe tool} start";
+        # More than every step's own limit together
+        TimeoutStartSec = "5h";
+        # Also for ExecStopPost, which waits for containers to stay up
+        TimeoutStopSec = "15min";
+      };
     };
     aegis-data-start = service "start" {
       description = "Start containers that an interrupted backup left stopped";
@@ -114,6 +124,10 @@ in
     aegis-data-sync = service "sync" {
       description = "Bring both aegis-data repositories up to date";
       startAt = "hourly";
+    };
+    aegis-data-watch = service "watch" {
+      description = "Start containers a backup left down, and send late alerts";
+      startAt = "*:0/10";
     };
     aegis-data-check = service "check" {
       description = "Alert when a copy of the aegis-data backup is overdue";
