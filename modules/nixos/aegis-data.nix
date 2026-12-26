@@ -32,7 +32,9 @@ let
       pkgs.coreutils
       pkgs.curl
       pkgs.findutils
+      pkgs.gnugrep
       pkgs.jq
+      pkgs.procps # pkill
       pkgs.util-linux # flock, mountpoint
     ];
     text = builtins.readFile ./aegis-data.sh;
@@ -88,6 +90,7 @@ in
         nativeBuildInputs = [
           nightly.package
           pkgs.jq
+          pkgs.procps
           pkgs.util-linux
         ];
       }
@@ -110,7 +113,7 @@ in
       serviceConfig = {
         ExecStopPost = "${lib.getExe tool} start";
         # More than every step's own limit together
-        TimeoutStartSec = "5h";
+        TimeoutStartSec = "8h";
         # Also for ExecStopPost, which waits for containers to stay up
         TimeoutStopSec = "15min";
       };

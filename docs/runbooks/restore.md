@@ -26,6 +26,8 @@ restores in seconds. Consistent snapshots, made with the containers stopped, hav
 password. If B2 failed that week, the newest may be on the disk only: check both.
 
 `aegis-data-live` snapshots were made with everything running. Use one only if nothing else is left.
+Scrutiny isn't stopped, so its history may not be consistent. The recovery kit's break-glass key
+opens B2 only; the disk's repository needs the password from sops.
 
 ```bash
 sudo restic-backblaze snapshots --tag aegis-data

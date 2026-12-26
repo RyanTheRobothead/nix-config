@@ -13,7 +13,11 @@ fake() {
   { echo "#!$BASH"; cat; } >"$work/bin/$1"
   chmod +x "$work/bin/$1"
 }
-fake mountpoint <<<'[[ "$*" == "-q $WORK/enclosure" && ! -e "$WORK/unmounted" ]]'
+# "stuck-disk" hangs once the containers are down
+fake mountpoint <<'FAKE'
+if [[ -e "$WORK/stuck-disk" ]] && ! grep -qx up "$WORK"/containers/*; then exec sleep 60; fi
+[[ "$*" == "-q $WORK/enclosure" && ! -e "$WORK/unmounted" ]]
+FAKE
 fake curl <<'FAKE'
 [[ ! -e "$WORK/offline" ]] || exit 7
 [[ " $* " != *secret* ]] || { echo "token in arguments" >&2; exit 1; }
@@ -33,11 +37,12 @@ fake docker <<'FAKE'
 [[ ! -e "$WORK/docker-down" ]] || exit 1
 cd "$WORK/containers"
 case $1 in
-  ps) [[ "$*" == "ps --filter label=stop=true --format {{.Names}}" ]] || exit 9; grep -lx up -- * || true ;;
+  ps) [[ "$*" != "ps --all --format {{.Names}}" ]] || { ls; exit; }
+    [[ "$*" == "ps --filter label=stop=true --format {{.Names}}" ]] || exit 9; grep -lx up -- * || true ;;
   info) ;;
   inspect)
     [[ "$2 $3" == "--format {{.State.Running}}" ]] || exit 9
-    [[ -e "$4" ]] || exit 1
+    [[ -e "$4" && ! -e "$WORK/stuck-inspect-$4" ]] || exit 1
     if [[ "$(cat "$4")" == up ]]; then echo true; else echo false; fi ;;
   stop | start)
     action=$1; shift
@@ -50,6 +55,7 @@ case $1 in
         (sleep 0.5; echo down >"$name") &
         exit 0
       fi
+      [[ ! -e "$WORK/ignores-$action-$name" ]] || continue
       if [[ $action == stop ]]; then echo down >"$name"; else echo up >"$name"; fi
     done ;;
   *) exit 9 ;;
@@ -68,6 +74,8 @@ if [[ $kind != other ]]; then
   echo "backup $where $kind, running: $(cat "$WORK"/containers/* | grep -cx up || true)" >>"$WORK/events"
 fi
 mode=$(cat "$WORK/b2-mode" 2>/dev/null || true)
+[[ $where != local || $kind != warm || ! -e "$WORK/local-broken" ]] || exit 1
+if [[ -e "$WORK/restart-during" && $kind == final ]]; then echo up >"$WORK/containers/db"; fi
 if [[ $where == b2 && ( "$mode" != final-* || $kind == final ) ]]; then
   case ${mode#final-} in
     down) exit 1 ;;
@@ -88,7 +96,7 @@ FAKE
 export DATA=$work/data B2=$work/b2 LOCAL=$work/enclosure/repo LOCAL_MOUNT=$work/enclosure
 export STATE_DIRECTORY=$work/state RUNTIME_DIRECTORY=$work/run CREDENTIALS_DIRECTORY=$work/creds
 export NTFY_URL=http://ntfy.invalid STOP_LABEL=stop=true STOP_LAST="db broker"
-export KEEP="--keep-daily 7 --keep-weekly 4" WARM_LIMIT=10s B2_LIMIT=10s LOCAL_LIMIT=60s RETRY_DELAY=0 SETTLE=1
+export KEEP="--keep-daily 7 --keep-weekly 4" WARM_LIMIT=10s B2_LIMIT=10s LOCAL_LIMIT=60s RETRY_DELAY=0 SETTLE=1 LOCAL_DEADLINE=40
 export RESTIC_PASSWORD_FILE=$work/password RESTIC_CACHE_DIR=$work/cache
 echo password >"$RESTIC_PASSWORD_FILE"
 "$REAL_RESTIC" -q -r "$B2" init
@@ -98,7 +106,7 @@ problem() { echo "FAILED: $what: $*"; bad=1; failed=1; }
 # scenario WHAT: fresh containers, new data, everything working
 scenario() {
   what=$1 bad=0
-  rm -f "$work"/{b2-mode,offline,unmounted,docker-down,skip-files} "$work"/stuck-* "$work"/stopping-*
+  rm -f "$work"/{b2-mode,offline,unmounted,docker-down,skip-files,stuck-disk,local-broken,restart-during} "$work"/stuck-* "$work"/stopping-* "$work"/ignores-*
   local name
   for name in db broker web app; do echo up >"$work/containers/$name"; done
   : >"$work/events"
@@ -242,6 +250,45 @@ does run 1
 does start 0
 all_up; ok
 
+scenario "a stop that reports success but does nothing"
+touch "$work/ignores-stop-web"
+does run 1
+! grep -q final "$work/events" || problem "backed up anyway"
+does start 0
+all_up; ok
+
+scenario "a container is started during the backup: not a consistent one"
+before=$(snapshots "$B2")
+touch "$work/restart-during"
+does run 1
+[[ $(snapshots "$B2") == "$before" ]] || problem "counted as consistent"
+does failed 0 alerts/5
+all_up; ok
+
+scenario "neither works, found out by trying: nothing is stopped"
+echo down >"$work/b2-mode"
+touch "$work/local-broken"
+does run 1
+happened "backup b2 warm, running: 4" "backup local warm, running: 4"
+all_up; ok
+
+scenario "B2 fails during the stop, and the enclosure hangs"
+echo final-down >"$work/b2-mode"
+touch "$work/stuck-disk"
+LOCAL_DEADLINE=2 does run 1
+does failed 0 alerts/5
+all_up; ok
+
+scenario "a stale lock on B2 is no reason to fall back"
+"$REAL_RESTIC" -r "$B2" check --read-data >/dev/null 2>&1 &
+pid=$!
+until [[ -n "$(ls "$B2/locks")" ]]; do sleep 0.02; done
+kill -KILL "$pid"
+wait "$pid" 2>/dev/null || true
+does run 0
+newest_is_current "$B2"
+all_up; ok
+
 scenario "docker doesn't answer"
 touch "$work/docker-down"
 does run 1
@@ -335,8 +382,13 @@ printf 'db\nweb\ngone\n' >"$STATE_DIRECTORY/stopped"
 echo down >"$work/containers/web"
 touch "$work/stuck-start-web"
 does start 1
+does failed 0 "alerts/5 alerts/4"
 [[ -e "$STATE_DIRECTORY/stopped" ]] || problem "forgot which"
 rm "$work/stuck-start-web"
+touch "$work/stuck-inspect-web"
+does start 1
+grep -qx web "$STATE_DIRECTORY/stopped" || problem "took one that hangs for removed"
+rm "$work/stuck-inspect-web"
 does start 0
 [[ ! -e "$STATE_DIRECTORY/stopped" ]] || problem "kept the list"
 all_up; ok
