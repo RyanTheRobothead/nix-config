@@ -31,7 +31,8 @@ in
       default = 200;
       description = ''
         Alert when less than this many GB (10^9 bytes) are available on /. Keep
-        it above the size of the Saturday archive, with some room to spare.
+        it above the size of the Saturday archive, with some room to spare. It
+        counts as recovered 5% above this.
       '';
     };
     floor = lib.mkOption {
@@ -60,7 +61,11 @@ in
       description = "Alert when the root disk is low on space";
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
-      startAt = "hourly";
+      startAt = [
+        "hourly"
+        # Around the backup, when the disk can fill within minutes
+        "Sat *-*-* 03..05:00/10:00"
+      ];
       environment = {
         MOUNT = "/";
         THRESHOLD = gigabytes cfg.threshold;
@@ -76,7 +81,8 @@ in
         ExecStart = lib.getExe lowDisk;
         DynamicUser = true;
         # In memory, not /var/lib: with a full disk it couldn't note that it
-        # alerted, and would again every hour
+        # alerted, and would again every hour. A reboot forgets it: an alert may
+        # repeat, or a recovery go unsaid.
         RuntimeDirectory = "low-disk";
         RuntimeDirectoryPreserve = true;
         LoadCredential = "ntfy-token:${config.sops.secrets.ntfy_token_aegis.path}";

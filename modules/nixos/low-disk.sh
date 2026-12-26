@@ -43,6 +43,11 @@ fi
 host=$(uname -n)
 echo "$MOUNT has $(gb "$available") available (alert below $(gb "$THRESHOLD"))"
 
+# Up from the floor, however far: dropping back there is news again
+if [[ "$before" == floor ]] && ((available >= FLOOR)); then
+  remember low "$alerted"
+fi
+
 if ((available < FLOOR)); then
   if [[ "$before" != floor ]] || ((now - alerted >= REMIND_AFTER)); then
     post 5 "$host: $MOUNT is almost full" \
@@ -50,10 +55,6 @@ if ((available < FLOOR)); then
     remember floor "$now"
   fi
 elif ((available < THRESHOLD)); then
-  # Up from the floor: dropping back there is news again
-  if [[ "$before" == floor ]]; then
-    remember low "$alerted"
-  fi
   if [[ "$day" == "$QUIET_DAY" && ! "$time" < "$QUIET_FROM" && "$time" < "$QUIET_UNTIL" ]]; then
     echo "In the quiet window: no alert"
   elif [[ "$before" == none ]] || ((now - alerted >= REMIND_AFTER)); then

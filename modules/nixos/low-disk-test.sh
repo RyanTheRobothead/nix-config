@@ -11,14 +11,21 @@ fake() {
   { echo "#!$BASH"; cat; } >"$work/bin/$1"
   chmod +x "$work/bin/$1"
 }
-fake stat <<<'echo "$((AVAILABLE * 1000000)) 1000"'
-fake date <<<'echo "$NOW"'
+# Each fake accepts only the call it stands for: %a, not %f, which counts
+# the space ext4 keeps for root, and local time, not UTC
+fake stat <<<'[[ "$*" == "-f -c %a %S /" ]] || exit 9; echo "$((AVAILABLE * 1000000)) 1000"'
+fake date <<<'[[ "$*" == "+%s %a %H:%M" ]] || exit 9; echo "$NOW"'
 fake curl <<'FAKE'
 [[ ! -e "$WORK/offline" ]] || exit 7
 [[ " $* " != *secret* ]] || { echo "token in arguments" >&2; exit 1; }
+[[ "$1" == -f* && "${*: -1}" == "$NTFY_URL" ]] || { echo "wrong call: $*" >&2; exit 1; }
+tokens=0
 for arg; do
-  if [[ "$arg" == @/* ]]; then grep -qx 'Authorization: Bearer secret' "${arg#@}"; fi
+  if [[ "$arg" == @/* && "$(cat "${arg#@}")" == "Authorization: Bearer secret" ]]; then
+    tokens=$((tokens + 1))
+  fi
 done
+((tokens == 1)) || { echo "no token" >&2; exit 1; }
 jq -r '"\(.topic) \(.priority) \(.title)"' >>"$WORK/posts"
 FAKE
 
@@ -48,6 +55,7 @@ expect "plenty of room" 0 "Mon 10:00" 300
 expect "at the threshold" 1 "Mon 11:00" 200
 expect "drops below it" 2 "Mon 12:00" 199 4
 expect "still low an hour later" 3 "Mon 13:00" 199
+expect "and 20 hours later" 22 "Tue 08:00" 199
 expect "still low a day later" 26 "Tue 12:00" 150 4
 expect "just above the threshold isn't recovered" 27 "Tue 13:00" 205
 expect "nor news when it drops again" 28 "Tue 14:00" 199
@@ -75,6 +83,10 @@ expect "room again" 109 "Sun 07:00" 300 3
 expect "low" 110 "Sun 08:00" 100 4
 expect "from low to the floor" 111 "Sun 09:00" 10 5
 expect "room again" 112 "Sun 10:00" 300 3
+expect "below the floor" 113 "Sun 11:00" 10 5
+expect "up past the threshold, not recovered" 114 "Sun 12:00" 205
+expect "back below the floor" 115 "Sun 13:00" 10 5
+expect "room again" 116 "Sun 14:00" 300 3
 
 touch "$work/offline"
 rc_wanted=7 expect "ntfy unreachable fails the run" 120 "Mon 10:00" 100
