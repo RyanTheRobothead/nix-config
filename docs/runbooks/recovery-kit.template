@@ -4,7 +4,7 @@ Built: (set by recovery-kit.sh)
 Recovery order (details in README.txt next to this file, and docs/runbooks/recovery-kit.md):
   1. Sign in to email with its recovery codes, then B2 with its login and recovery codes.
   2. Restore Aegis's restic repo with the B2 master key and the break-glass password below.
-  3. Restore Vaultwarden from the volume tarball (docs/runbooks/restore.md) and unlock it.
+  3. Restore Vaultwarden from the newest aegis-data snapshot (docs/runbooks/restore.md) and unlock it.
   4. Clone github.com/RyanTheRobothead/nix-config, decrypt sops with a YubiKey or the
      paper identity, and rebuild.
 

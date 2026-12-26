@@ -7,21 +7,16 @@ Aegis backs up to Backblaze B2 with restic (`services.restic.backups.backblaze` 
 
 | Data | Where it lives | How it reaches B2 |
 | --- | --- | --- |
-| Docker volumes (Vaultwarden, Paperless, Immich, ...) | `~/aegis-data/<service>/` | `offen/docker-volume-backup` container writes one weekly gzip tarball (Sat 03:30) to `/mnt/aegis-backup/volumes/`; restic uploads it nightly |
+| Container data (Vaultwarden, Paperless, Immich, ...) | `~/aegis-data/<service>/` | restic, Saturdays 03:30 (`modules/nixos/aegis-data.nix`), with the containers stopped; copied to `/mnt/aegis-backup/restic-aegis-data` |
 | Repos | `~/repos` | restic, nightly |
 
 Schedule: nightly backup with `forget --prune` (7 daily, 4 weekly, 6 monthly,
 2 yearly) and `check --with-cache`; weekly `restic check --read-data-subset=5%`
 (`restic-check-backblaze.timer`, Sun 04:00).
 
-The volume tarball is about 145 GB and gzip can't seek, so restoring any single
-service streams the whole tarball from B2. At home bandwidth that took about
-90 minutes.
+## Container data
 
-## The new backup of ~/aegis-data (being proven beside the tarball)
-
-`modules/nixos/aegis-data.nix` backs up `~/aegis-data` itself, Saturdays at 05:00, so one service
-restores in seconds. Consistent snapshots, made with the containers stopped, have the tag
+One service restores in seconds. Consistent snapshots, made with the containers stopped, have the tag
 `aegis-data`. They are in B2 and in `/mnt/aegis-backup/restic-aegis-data`, which has the same
 password. If B2 failed that week, the newest may be on the disk only: check both.
 
@@ -51,24 +46,21 @@ and B2 credentials set.
 
 ```bash
 sudo restic-backblaze snapshots
-# Always say which `latest`: --path for the nightly one, --tag for aegis-data
-sudo restic-backblaze ls latest --path /mnt/aegis-backup /mnt/aegis-backup/volumes   # list volume tarballs
 
-# One file or directory from ~/repos
+# One file or directory from ~/repos. Always say which `latest`: --path for
+# the nightly one, --tag for aegis-data
 sudo restic-backblaze restore latest --path /home/luckierdodge/repos \
   --target /var/tmp/restore --include /home/luckierdodge/repos/nix-config
-
-# One service from the volume tarball, streamed without writing the tarball to disk
-TARBALL=/mnt/aegis-backup/volumes/backup-YYYY-MM-DDT03-30-00.tar.gz
-sudo restic-backblaze dump latest --path /mnt/aegis-backup "$TARBALL" \
-  | sudo tar -xz -C /var/tmp/restore --wildcards '*vaultwarden/data/*'
 ```
 
-Inside the tarball, services sit under `backup/data_dir/<service>/`, mirroring
-`~/aegis-data/<service>/`.
+Until 2026-12 container data was one weekly gzip tarball, in snapshots of `/mnt/aegis-backup` from
+then (`backup/data_dir/<service>/` inside `volumes/backup-*.tar.gz`):
 
-If the backup disk is healthy, skip B2: the same tarballs are in
-`/mnt/aegis-backup/volumes/` and extract the same way with `tar -xzf`.
+```bash
+sudo restic-backblaze ls <snapshot> /mnt/aegis-backup/volumes
+sudo restic-backblaze dump <snapshot> /mnt/aegis-backup/volumes/backup-YYYY-MM-DDT03-30-00.tar.gz \
+  | sudo tar -xz -C /var/tmp/restore --wildcards '*vaultwarden/data/*'
+```
 
 ## Putting a service back
 
@@ -83,9 +75,8 @@ For Vaultwarden, check the database before starting:
 ## Restore test
 
 `docs/runbooks/restore-test.sh` restores one file from `~/repos` and compares it
-with the live copy. It then streams the newest volume tarball, extracts Vaultwarden
-and checks its database. Run it in tmux; output goes to
-`/var/tmp/restore-test/restore-test.log`.
+with the live copy, then restores Vaultwarden's data and checks its database. It
+takes a few minutes; output goes to `/var/tmp/restore-test/restore-test.log`.
 
 ```bash
 sudo bash docs/runbooks/restore-test.sh

@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Restore test for Aegis's restic repo on B2 (see restore.md). Run as root: sudo bash restore-test.sh
-# Part 1 is quick; part 2 streams the whole volume tarball (~145 GB) and takes hours.
 set -euo pipefail
 
 DEST=/var/tmp/restore-test
@@ -20,16 +19,10 @@ else
   echo "flake.nix differs from live copy (expected if edited since the last backup)"
 fi
 
-echo "== $(date -Is) part 2: stream the volume tarball, extract Vaultwarden only"
-TARBALL=$(restic-backblaze ls latest --path /mnt/aegis-backup /mnt/aegis-backup/volumes | grep '\.tar\.gz$' | sort | tail -1 || true)
-if [ -z "$TARBALL" ]; then
-  echo "FAIL: no volume tarball under /mnt/aegis-backup/volumes in the latest snapshot"
-  exit 1
-fi
-echo "tarball: $TARBALL"
+echo "== $(date -Is) part 2: restore Vaultwarden from the newest consistent backup"
 mkdir -p "$DEST/vw"
-restic-backblaze dump latest --path /mnt/aegis-backup "$TARBALL" \
-  | tar -xz -C "$DEST/vw" --wildcards '*vaultwarden/data/*'
+restic-backblaze restore latest --tag aegis-data --target "$DEST/vw" \
+  --include /home/luckierdodge/aegis-data/vaultwarden
 
 echo "== $(date -Is) checks"
 DB=$(find "$DEST/vw" -name db.sqlite3 | head -1)

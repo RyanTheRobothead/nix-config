@@ -118,13 +118,12 @@ let
 
   home = [ (http "home" "home-assistant" "http://homeassistant:8123") ];
 
-  # Aegis's weekly volume backup (dockerfiles aegis/backup.env,
-  # `30 3 * * SAT`, in Aegis's time zone) stops its containers for about
-  # eight minutes, and about 25 checks then alerted and resolved at once
-  # every Saturday: alert fatigue that hid a real failure for six days
-  # (2026-12-13). Only the checks that go to Aegis, so this host's own
-  # Saturday upgrade and reboot (03:40, profiles/server.nix) still alert.
-  # No alerts in the window; a check still failing after it alerts.
+  # Aegis's weekly backup (modules/nixos/aegis-data.nix, Saturdays 03:30)
+  # stops its containers for a couple of minutes, some time after it starts.
+  # Without a window about 25 checks could alert and resolve at once: alert
+  # fatigue that hid a real failure for six days (2026-12-13). Only the checks
+  # that go to Aegis, so this host's own Saturday upgrade and reboot (03:40,
+  # profiles/server.nix) still alert. A check still failing after it alerts.
   duringAegisBackup =
     endpoint:
     endpoint
@@ -132,14 +131,6 @@ let
       maintenance-windows = [
         {
           start = "03:25";
-          duration = "30m";
-          timezone = "America/Chicago";
-          every = [ "Saturday" ];
-        }
-        # nix-config's aegis-data-backup, which will replace that one: a
-        # couple of minutes, some time after 05:00
-        {
-          start = "05:00";
           duration = "30m";
           timezone = "America/Chicago";
           every = [ "Saturday" ];

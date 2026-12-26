@@ -55,7 +55,8 @@ let
         B2 = nightly.repository;
         LOCAL = "/mnt/aegis-backup/restic-aegis-data";
         LOCAL_MOUNT = "/mnt/aegis-backup";
-        # The label the volume tarball's job uses too
+        # Named after the job this replaced; renaming it would recreate every
+        # container
         STOP_LABEL = "docker-volume-backup.stop-during-backup=true";
         STOP_LAST = "immich-postgres immich-valkey nc_postgres paperless_broker paperless_db";
         KEEP = "--keep-daily 7 --keep-weekly 4 --keep-monthly 6 --keep-yearly 2";
@@ -107,7 +108,7 @@ in
       description = "Back up ~/aegis-data, stopping containers briefly";
       # Not Persistent: catching up at boot would stop containers at any time
       # of day. A missed week alerts instead.
-      startAt = "Sat 05:00";
+      startAt = "Sat 03:30";
       onSuccess = [ "aegis-data-sync.service" ];
       onFailure = [ "aegis-data-failed.service" ];
       serviceConfig = {

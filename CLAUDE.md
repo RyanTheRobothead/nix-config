@@ -137,11 +137,9 @@ nix build -L .#tests.upgrade-health                  # VM test (needs KVM; CI do
 
 ## Low-disk alert (aegis)
 
-`modules/nixos/low-disk.nix` checks `/` hourly (every ten minutes around the Saturday backup) and
-posts to ntfy's `alerts` topic below `local.lowDisk.threshold` (200 GB available), daily while it
-stays low, and once when it recovers to 5% above that. The Saturday 03:30 backup stages its
-archive (about 158 GB) there: raise the threshold as that grows. Its test, `low-disk-test.sh`, runs
-as part of building the host.
+`modules/nixos/low-disk.nix` checks `/` hourly and posts to ntfy's `alerts` topic below
+`local.lowDisk.threshold` (100 GB available), daily while it stays low, and once when it recovers to
+5% above that. Its test, `low-disk-test.sh`, runs as part of building the host.
 
 ## Agents and sudo
 
