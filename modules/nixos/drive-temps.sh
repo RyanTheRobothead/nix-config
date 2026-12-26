@@ -29,7 +29,8 @@ check() {
   json=$(smartctl --nocheck=standby --json --attributes "$device") || true
   celsius=$(jq -r '.temperature.current // empty' <<<"$json") || celsius=
   if [[ ! "$celsius" =~ ^[0-9]+$ ]]; then
-    if grep -qE 'STANDBY|SLEEP' <<<"$json"; then
+    # Not SLEEP: smartctl also says that when asking for the state fails
+    if grep -q STANDBY <<<"$json"; then
       echo "$name: asleep"
       return 0
     fi
@@ -45,8 +46,9 @@ check() {
   fi
   now=$(date +%s)
   if ((celsius >= LIMIT)); then streak=$((streak + 1)); else streak=0; fi
-  # Down from urgent, however far: going back there is news again
-  if [[ "$before" == urgent ]] && ((celsius < URGENT)); then before=hot; fi
+  # Urgent again is news only after getting back under LIMIT, so hovering
+  # around URGENT isn't
+  if [[ "$before" == urgent ]] && ((celsius < LIMIT)); then before=hot; fi
 
   if ((celsius >= URGENT)); then
     if [[ "$before" != urgent ]] || ((now - alerted >= REMIND_AFTER)); then
@@ -56,7 +58,7 @@ check() {
     fi
   elif ((celsius >= LIMIT)); then
     if { [[ "$before" == none ]] && ((streak >= 2)); } ||
-      { [[ "$before" == hot ]] && ((now - alerted >= REMIND_AFTER)); }; then
+      { [[ "$before" != none ]] && ((now - alerted >= REMIND_AFTER)); }; then
       post 4 "$HOST: $name is at $celsius °C" "At or over the $LIMIT °C limit." || return 1
       before=hot alerted=$now
     fi

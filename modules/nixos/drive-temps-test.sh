@@ -19,6 +19,8 @@ fake smartctl <<'FAKE'
 value=$(cat "$WORK/temp/${4#/}")
 case $value in
   asleep) echo '{"smartctl": {"messages": [{"string": "Device is in STANDBY mode, exit(2)"}]}}'; exit 2 ;;
+  # What it prints when asking for the power state fails
+  confused) echo '{"smartctl": {"messages": [{"string": "Device is in SLEEP mode, exit(2)"}]}}'; exit 2 ;;
   broken) echo '{"smartctl": {"messages": [{"string": "Smartctl open device failed"}]}}'; exit 2 ;;
   garbage) echo 'not json'; exit 1 ;;
   *) echo "{\"temperature\": {\"current\": $value}}"; exit 64 ;;
@@ -80,11 +82,13 @@ expect "cool only once" 1590 54 40
 
 expect "urgent at once" 1600 65 40 5/one
 expect "still urgent" 1615 70 40
-expect "urgent a day later" 3040 70 40 5/one
-expect "down to hot" 3055 62 40
-expect "urgent again" 3070 66 40 5/one
-expect "down past the limit, not cool" 3085 57 40
-expect "urgent yet again" 3100 66 40 5/one
+expect "a day later" 3040 63 40 4/one
+expect "cool" 3044 50 40 3/one
+expect "urgent" 3048 66 40 5/one
+expect "hovering around urgent" 3055 64 40
+expect "isn't news" 3070 65 40
+expect "under the limit, not cool" 3085 57 40
+expect "urgent again" 3100 66 40 5/one
 expect "cool" 3115 50 40 3/one
 expect "hot, first reading" 3130 61 40
 expect "urgent on the second" 3145 66 40 5/one
@@ -102,6 +106,7 @@ expect "cool" 3320 40 40 3/one
 
 rc_wanted=1 expect "an unreadable drive fails the run, not the others" 3400 broken 70 5/two
 rc_wanted=1 expect "so does nonsense" 3415 garbage 40 3/two
+rc_wanted=1 expect "and an unknown power state" 3420 confused 40
 touch "$work/offline"
 rc_wanted=1 expect "ntfy unreachable" 3430 70 40
 rm "$work/offline"

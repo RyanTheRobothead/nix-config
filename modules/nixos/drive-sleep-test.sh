@@ -77,16 +77,22 @@ expect "still within 20 minutes" 94
 expect "idle again" 95 one
 rm "$work/dev/one"
 expect "unplugged" 100
+[[ ! -e "$work/run/one" ]] || { echo "FAILED: kept its state"; failed=1; }
 drive one sdc 100 201
 power one active/idle
 expect "back under another name" 105
 expect "counted from then" 124
 expect "idle" 125 one
+drive one sdd 100 201
+power one active/idle
+expect "another name again, without a run in between" 126
+expect "counted from then" 145
+expect "idle" 146 one
 power one active/idle
 power two active/idle
 touch "$work/broken"
-rc_wanted=1 expect "hdparm fails" 130
+rc_wanted=1 expect "hdparm fails" 170
 rm "$work/broken"
-expect "tried again the next time" 135 "one two"
+expect "tried again the next time" 175 "one two"
 
 exit $failed
