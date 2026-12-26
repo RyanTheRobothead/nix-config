@@ -135,6 +135,14 @@ ssh sleeperservice upgrade-health                    # the checks, read-only, no
 nix build -L .#tests.upgrade-health                  # VM test (needs KVM; CI doesn't run it)
 ```
 
+## Low-disk alert (aegis)
+
+`modules/nixos/low-disk.nix` checks `/` hourly (every ten minutes around the Saturday backup) and
+posts to ntfy's `alerts` topic below `local.lowDisk.threshold` (200 GB available), daily while it
+stays low, and once when it recovers to 5% above that. The Saturday 03:30 backup stages its
+archive (about 158 GB) there: raise the threshold as that grows. Its test, `low-disk-test.sh`, runs
+as part of building the host.
+
 ## Agents and sudo
 
 Agents run as luckierdodge and may use sudo without a password only for the exact commands in
