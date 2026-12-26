@@ -136,6 +136,14 @@ let
           timezone = "America/Chicago";
           every = [ "Saturday" ];
         }
+        # nix-config's aegis-data-backup, which will replace that one: a
+        # couple of minutes, some time after 05:00
+        {
+          start = "05:00";
+          duration = "30m";
+          timezone = "America/Chicago";
+          every = [ "Saturday" ];
+        }
       ];
     };
 

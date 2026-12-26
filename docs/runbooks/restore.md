@@ -18,6 +18,30 @@ The volume tarball is about 145 GB and gzip can't seek, so restoring any single
 service streams the whole tarball from B2. At home bandwidth that took about
 90 minutes.
 
+## The new backup of ~/aegis-data (being proven beside the tarball)
+
+`modules/nixos/aegis-data.nix` backs up `~/aegis-data` itself, Saturdays at 05:00, so one service
+restores in seconds. Consistent snapshots, made with the containers stopped, have the tag
+`aegis-data`. They are in B2 and in `/mnt/aegis-backup/restic-aegis-data`, which has the same
+password. If B2 failed that week, the newest may be on the disk only: check both.
+
+`aegis-data-live` snapshots were made with everything running. Use one only if nothing else is left.
+
+```bash
+sudo restic-backblaze snapshots --tag aegis-data
+sudo restic-backblaze -r /mnt/aegis-backup/restic-aegis-data snapshots --tag aegis-data
+
+# One service; add -r as above to read the disk instead of B2
+sudo restic-backblaze restore latest --tag aegis-data --target /var/tmp/restore \
+  --include /home/luckierdodge/aegis-data/vaultwarden
+
+systemctl list-timers 'aegis-data-*'          # when they run
+journalctl -u aegis-data-backup -u aegis-data-sync
+sudo systemctl start aegis-data-start         # containers left down by an interrupted backup
+```
+
+Then "Putting a service back", below.
+
 ## Commands
 
 Run as root. `restic-backblaze` is a wrapper that already has the repo, password

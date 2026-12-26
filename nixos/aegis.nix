@@ -26,6 +26,7 @@
     ./hardware-configuration-aegis.nix
     ./configuration.nix
     ./plasma.nix
+    ../modules/nixos/aegis-data.nix
     # aegis is the only host with an optical drive
     ../modules/nixos/audiobook-ripper.nix
     ../modules/nixos/esphome-builder.nix
@@ -310,6 +311,9 @@
       "/mnt/aegis-backup"
       "/home/luckierdodge/repos"
     ];
+    # aegis-data.nix's local repository: its snapshots are here already, and
+    # encrypted packs would all be new data
+    exclude = [ "/mnt/aegis-backup/restic-aegis-data" ];
 
     passwordFile = config.sops.secrets.restic_password.path;
     environmentFile = config.sops.templates."restic-env".path;
@@ -321,6 +325,10 @@
     };
 
     pruneOpts = [
+      # aegis-data.nix's snapshots are told apart by tag
+      "--group-by host,paths,tags"
+      # Its copies can still be running
+      "--retry-lock 2h"
       "--keep-daily 7"
       "--keep-weekly 4"
       "--keep-monthly 6"
