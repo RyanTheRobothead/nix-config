@@ -116,8 +116,10 @@
 
       # VM tests: minutes each, and they need KVM, so neither CI nor `nix
       # flake check` runs them. `nix build -L .#tests.<name>`
-      legacyPackages.x86_64-linux.tests.upgrade-health =
-        nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest ./tests/upgrade-health.nix;
+      legacyPackages.x86_64-linux.tests = nixpkgs.lib.genAttrs [
+        "aegis-data"
+        "upgrade-health"
+      ] (name: nixpkgs.legacyPackages.x86_64-linux.testers.runNixOSTest (./tests + "/${name}.nix"));
 
       # Your custom packages and modifications, exported as overlays
       overlays = import ./overlays { inherit inputs; };
