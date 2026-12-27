@@ -1,10 +1,10 @@
 # Posts to ntfy's `alerts` topic when a filesystem runs low (low-disk.nix):
 # when it drops below THRESHOLD, daily while it stays there, and once when it
-# recovers. Below FLOOR it alerts even in the weekly quiet window. Sizes are
-# in bytes. low-disk-test.sh covers it.
+# recovers. Below FLOOR it alerts at once, with a higher priority. Sizes are in
+# bytes. low-disk-test.sh covers it.
 
 : "${MOUNT:?}" "${THRESHOLD:?}" "${FLOOR:?}" "${NTFY_URL:?}" "${RUNTIME_DIRECTORY:?}"
-: "${CREDENTIALS_DIRECTORY:?}" "${QUIET_DAY:?}" "${QUIET_FROM:?}" "${QUIET_UNTIL:?}"
+: "${CREDENTIALS_DIRECTORY:?}"
 
 # "<low|floor> <time of the last alert>", or no file when there's room
 STATE="$RUNTIME_DIRECTORY/state"
@@ -33,7 +33,7 @@ remember() {
 # What an ordinary process can still write: ext4 keeps some free space for root
 read -r blocks size < <(stat -f -c '%a %S' "$MOUNT")
 available=$((blocks * size))
-read -r now day time < <(date '+%s %a %H:%M')
+now=$(date +%s)
 
 before=none alerted=0
 if [[ -s "$STATE" ]]; then
@@ -55,11 +55,9 @@ if ((available < FLOOR)); then
     remember floor "$now"
   fi
 elif ((available < THRESHOLD)); then
-  if [[ "$day" == "$QUIET_DAY" && ! "$time" < "$QUIET_FROM" && "$time" < "$QUIET_UNTIL" ]]; then
-    echo "In the quiet window: no alert"
-  elif [[ "$before" == none ]] || ((now - alerted >= REMIND_AFTER)); then
+  if [[ "$before" == none ]] || ((now - alerted >= REMIND_AFTER)); then
     post 4 "$host: $MOUNT is low on space" \
-      "$(gb "$available") available, under the $(gb "$THRESHOLD") the Saturday 03:30 backup needs to run safely."
+      "$(gb "$available") available, under the $(gb "$THRESHOLD") limit."
     remember low "$now"
   fi
 elif [[ "$before" != none ]] && ((available >= RECOVERED)); then

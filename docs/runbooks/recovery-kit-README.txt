@@ -36,7 +36,7 @@ back when asked. Nothing else needs doing.
    b. Backblaze B2, using its login and recovery codes.
    c. Restic: restore Aegis's data with the B2 master key and the break-glass
       password (both in the kit; the exact command is in the kit).
-   d. Vaultwarden: extract it from the newest volume tarball and start it in a
+   d. Vaultwarden: restore it from the newest aegis-data snapshot and start it in a
       temporary container. Steps: docs/runbooks/restore.md in the repo below.
    e. Clone https://github.com/RyanTheRobothead/nix-config, decrypt its sops
       secrets with the YubiKey or paper identity, and rebuild the hosts.

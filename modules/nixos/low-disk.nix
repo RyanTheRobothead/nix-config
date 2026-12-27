@@ -1,8 +1,6 @@
-# Alerts through ntfy when the root disk runs low, days before the Saturday
-# volume backup needs the room. That backup (dockerfiles aegis/backup.env)
-# stages its whole archive, 158 GB in December 2026, on the root disk while it
-# copies it to the backup disk. On 2026-12-26 it didn't fit, and every
-# container that writes to that disk failed for an hour and a half.
+# Alerts through ntfy when the root disk runs low. It holds every container's
+# data: on 2026-12-26 a backup filled it, and every container that writes
+# there failed for an hour and a half.
 {
   config,
   lib,
@@ -28,17 +26,16 @@ in
   options.local.lowDisk = {
     threshold = lib.mkOption {
       type = lib.types.ints.positive;
-      default = 200;
+      default = 100;
       description = ''
-        Alert when less than this many GB (10^9 bytes) are available on /. Keep
-        it above the size of the Saturday archive, with some room to spare. It
+        Alert when less than this many GB (10^9 bytes) are available on /. It
         counts as recovered 5% above this.
       '';
     };
     floor = lib.mkOption {
       type = lib.types.ints.positive;
       default = 20;
-      description = "Alert below this many GB even while the Saturday backup runs.";
+      description = "Alert below this many GB at once, with the highest priority.";
     };
   };
 
@@ -61,20 +58,12 @@ in
       description = "Alert when the root disk is low on space";
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
-      startAt = [
-        "hourly"
-        # Around the backup, when the disk can fill within minutes
-        "Sat *-*-* 03..05:00/10:00"
-      ];
+      startAt = "hourly";
       environment = {
         MOUNT = "/";
         THRESHOLD = gigabytes cfg.threshold;
         FLOOR = gigabytes cfg.floor;
         NTFY_URL = "https://ntfy.ryandlewis.dev";
-        # The Saturday backup: archives from 03:30, copied by about 05:00
-        QUIET_DAY = "Sat";
-        QUIET_FROM = "03:25";
-        QUIET_UNTIL = "05:30";
       };
       serviceConfig = {
         Type = "oneshot";
