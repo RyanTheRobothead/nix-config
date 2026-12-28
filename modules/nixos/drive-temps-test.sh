@@ -118,6 +118,17 @@ expect "asleep and still hot: the second" 3340 asleep:60 40 4/one
 expect "asleep, not cool yet" 3345 asleep:55 40
 expect "cools while asleep" 3350 asleep:41 40 3/one
 expect "cool only once" 3355 asleep:38 40
+logged() {
+  if grep -qxF "$1" "$work/out"; then echo "ok: logs '$1'"; else
+    echo "FAILED: didn't log '$1'"
+    cat "$work/out"
+    failed=1
+  fi
+}
+logged "one: 38 C, asleep"
+logged "two: 40 C"
+expect "asleep, and doesn't answer" 3360 asleep 40
+logged "one: asleep, no temperature"
 
 rc_wanted=1 expect "an unreadable drive fails the run, not the others" 3400 broken 70 5/two
 rc_wanted=1 expect "so does nonsense" 3415 garbage 40 3/two

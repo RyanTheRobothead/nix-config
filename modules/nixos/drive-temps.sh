@@ -40,7 +40,7 @@ check() {
     json=$(smartctl --json --log=scttempsts "$device") || true
     celsius=$(jq -r '.temperature.current // empty' <<<"$json") || celsius=
     if [[ ! "$celsius" =~ ^[0-9]+$ ]]; then
-      echo "$name: asleep"
+      echo "$name: asleep, no temperature"
       return 0
     fi
   fi
