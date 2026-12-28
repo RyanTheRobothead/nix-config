@@ -151,6 +151,10 @@ minutes without I/O; `drive-temps` posts to ntfy's `alerts` topic at 60 °C or m
 65 °C. Neither wakes a sleeping drive. Don't rely on `hdparm -S`: this enclosure's USB bridge
 ignores it. Reading a drive's state without waking it: `smartctl --nocheck=standby -i <device>`.
 
+btrfs scrubs run weekly, on different days, as the enclosure overheats with every drive busy:
+aegis-storage from Monday 00:00, for about 60 hours at 50 MiB/s per drive, and aegis-backup on
+Friday 10:00 without a limit, for about half an hour.
+
 ## Agents and sudo
 
 Agents run as luckierdodge and may use sudo without a password only for the exact commands in
