@@ -1,6 +1,6 @@
 # Posts to ntfy's `alerts` topic when a drive runs hot (drives.nix): at
 # LIMIT on two readings in a row, at URGENT at once, daily while it lasts, and
-# once when it is back under COOL. Sleeping drives are left asleep.
+# once when it is back under COOL. Sleeping drives are read without waking them.
 # Temperatures are in Celsius. drive-temps-test.sh covers it.
 
 : "${DRIVES:?}" "${LIMIT:?}" "${URGENT:?}" "${COOL:?}" "${NTFY_URL:?}"
@@ -22,7 +22,7 @@ post() {
 # check NAME DEVICE. Its caller tests the result, which turns errexit off in
 # here, so everything that can fail says what happens then.
 check() {
-  local name=$1 device=$2 json celsius now
+  local name=$1 device=$2 json celsius now asleep=""
   local state="$RUNTIME_DIRECTORY/$name"
   # Its exit status mixes "asleep" with old entries in the drive's error log,
   # so go by the output
@@ -30,14 +30,21 @@ check() {
   celsius=$(jq -r '.temperature.current // empty' <<<"$json") || celsius=
   if [[ ! "$celsius" =~ ^[0-9]+$ ]]; then
     # Not SLEEP: smartctl also says that when asking for the state fails
-    if grep -q STANDBY <<<"$json"; then
-      echo "$name: asleep"
+    if ! grep -q STANDBY <<<"$json"; then
+      echo "$name: can't read a temperature from $device" >&2
+      return 1
+    fi
+    # Unlike the attributes, a drive's SCT status can be read without waking
+    # it. That is up to the drive: Aegis's two that sleep both allow it.
+    asleep=", asleep"
+    json=$(smartctl --json --log=scttempsts "$device") || true
+    celsius=$(jq -r '.temperature.current // empty' <<<"$json") || celsius=
+    if [[ ! "$celsius" =~ ^[0-9]+$ ]]; then
+      echo "$name: asleep, no temperature"
       return 0
     fi
-    echo "$name: can't read a temperature from $device" >&2
-    return 1
   fi
-  echo "$name: $celsius C"
+  echo "$name: $celsius C$asleep"
 
   # none, hot or urgent; when it last alerted; readings in a row at LIMIT
   local before=none alerted=0 streak=0

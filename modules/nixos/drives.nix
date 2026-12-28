@@ -3,8 +3,8 @@
 # backup disk wrote at 28 MB/s instead of 187.
 #
 # - drive-sleep puts the two that are mostly unused to sleep after 20 idle
-#   minutes. The drives have a timer for that (hdparm -S), but it does
-#   nothing through this enclosure's USB bridge.
+#   minutes. The drives have a timer for that (hdparm -S), but the backup
+#   disk ignores it.
 # - drive-temps alerts through ntfy when one runs hot. Scrutiny reads them
 #   once a day, and has a temperature limit for only one of them.
 {
