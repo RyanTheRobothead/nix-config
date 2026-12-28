@@ -46,6 +46,7 @@ let
     (http "aegis" "qbittorrent" "http://aegis:7070")
     (http "aegis" "sonarr" "http://aegis:8989")
     (http "aegis" "radarr" "http://aegis:7878")
+    (http "aegis" "bazarr" "http://aegis:6767")
     (http "aegis" "lidarr" "http://aegis:8686")
     # Answers 401 without credentials
     (check "aegis" "nzbget" "http://aegis:6789" [ "[STATUS] < 500" ])
