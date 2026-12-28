@@ -6,6 +6,7 @@
   lib,
   config,
   pkgs,
+  utils,
   nixpkgs-unstable,
   ...
 }:
@@ -269,6 +270,29 @@
     ];
     interval = "weekly";
     limit = "50M";
+  };
+  # The backup disk is scrubbed apart from aegis-storage, whose scrub runs from
+  # Monday to about Wednesday: with both running, the backup disk passed 60 °C.
+  # Unlimited, it takes about 35 minutes (400 GiB), then the disk can sleep again.
+  # A run missed while the host is off starts at boot. These are drop-ins, as the
+  # module has one schedule and limit for all filesystems.
+  systemd.timers."btrfs-scrub@${utils.escapeSystemdPath "/mnt/aegis-backup"}" = {
+    overrideStrategy = "asDropin";
+    timerConfig = {
+      OnCalendar = [
+        "" # Clears the module's
+        "Fri 10:00"
+      ];
+      # The module's is a day, which could reach Saturday's 05:00 backup
+      AccuracySec = "1min";
+    };
+  };
+  systemd.services."btrfs-scrub@${utils.escapeSystemdPath "/mnt/aegis-backup"}" = {
+    overrideStrategy = "asDropin";
+    serviceConfig.ExecStart = [
+      "" # Clears the module's, which has the limit
+      "${lib.getExe pkgs.btrfs-progs} scrub start -B %f"
+    ];
   };
 
   # Rip CD audiobooks straight into the Audiobookshelf library. See `ripbook --help`.
