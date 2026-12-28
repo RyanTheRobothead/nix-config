@@ -272,9 +272,10 @@
     limit = "50M";
   };
   # The backup disk is scrubbed apart from aegis-storage, whose scrub runs from
-  # Monday to about Wednesday: with every drive busy, the enclosure passes 60 °C.
-  # Unlimited, it takes about half an hour, then the disk can sleep again. These
-  # are drop-ins, as the module has one schedule and limit for all filesystems.
+  # Monday to about Wednesday: with both running, the backup disk passed 60 °C.
+  # Unlimited, it takes about 35 minutes (400 GiB), then the disk can sleep again.
+  # A run missed while the host is off starts at boot. These are drop-ins, as the
+  # module has one schedule and limit for all filesystems.
   systemd.timers."btrfs-scrub@${utils.escapeSystemdPath "/mnt/aegis-backup"}" = {
     overrideStrategy = "asDropin";
     timerConfig = {
