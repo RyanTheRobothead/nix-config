@@ -260,6 +260,10 @@
     };
   };
 
+  # aegis-storage's scrub takes about 60 hours, across nightly upgrades. One that
+  # changes the unit would otherwise cancel it and start it again from zero.
+  systemd.services."btrfs-scrub@".restartIfChanged = false;
+
   # Enable Btrfs scrubbing (data integrity checks)
   services.btrfs.autoScrub = {
     enable = true;
