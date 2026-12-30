@@ -28,6 +28,8 @@ RESUME=""
 ENCODE_ONLY=0
 RETRIES=3
 TOC_ATTEMPTS=5
+# Seconds to wait for a disc before saying so on the phone
+WAIT_ALERT="${RIPBOOK_WAIT_ALERT:-600}"
 DISC_TOTAL=""
 STALL_LIMIT=""
 ALLOW_DAMAGED=0
@@ -82,15 +84,16 @@ Options:
                       --author, --title and --discs (a resumed book has them)
       --author NAME, --title NAME, --series NAME, --volume N, --year YYYY,
       --narrator NAME
-                      Book details, instead of being asked for them
+                      Book details, instead of being asked for them. A
+                      resumed book keeps the ones it has
       --notify        Send a phone alert when tracks are set aside, the rip
-                      stops, or the book is done
+                      waits long for a disc or stops, or the book is done
       --stall-limit SECONDS
                       Give up on a track after this long, set it aside and carry
                       on (default: 60 plus half its playing time; 0: never).
                       Tracks set aside get a second try, four times as long, at
                       the end of the disc
-      --allow-damaged Read tracks that still fail without error correction, and
+      --allow-damaged Take the best copy there is of tracks that still fail, and
                       mark them damaged, rather than leave the book unfinished
       --resume SLUG   Continue an interrupted book
       --encode-only SLUG
@@ -218,10 +221,11 @@ pause() {
 
 confirm() {
   local prompt="$1" reply=""
-  # A failed read means stdin closed; treat that as "no" so we never spin forever.
+  # A failed read means stdin closed; treat that as "no" so we never spin
+  # forever, but let callers tell it from an answer.
   if ! read -r -p "  $prompt [Y/n] " reply; then
     echo
-    return 1
+    return 2
   fi
   [[ ! "$reply" =~ ^[Nn] ]]
 }
@@ -331,18 +335,43 @@ read_toc_verified() {
   return 1
 }
 
-# Wait until a disc is loaded. When prev_toc names the previous disc's TOC we
-# also refuse to accept that same disc again: with disc-count mode there is no
-# "next disc?" prompt to catch a tray closed without swapping, and re-ripping
-# disc N as disc N+1 would silently duplicate a chunk of the book.
+# Called on every turn of a wait for a disc, with the time it began. One alert,
+# once it has gone on for long: the disc may be unreadable, the tray may not have
+# opened, or whoever swaps discs may not have noticed.
+WAIT_ALERTED=0
+alert_long_wait() {
+  if (( WAIT_ALERTED == 0 && SECONDS - $2 >= WAIT_ALERT )); then
+    WAIT_ALERTED=1
+    warn "still waiting for disc $1. If it is in the drive, it cannot be read, or is the wrong one"
+    notify 3 "ripbook is waiting for disc $1" \
+      "$TITLE: if disc $1 is already in the drive, it cannot be read, or is the wrong one."
+  fi
+}
+
+# Which finished disc has this table of contents? Prints its number, if any.
+known_disc() {
+  local disc
+  for (( disc = 1; disc <= DISCS_DONE; disc++ )); do
+    if cmp -s "$1" "$(toc_path "$disc")"; then
+      printf '%d' "$disc"
+      return 0
+    fi
+  done
+}
+
+# Wait until a disc is loaded, other than one already ripped: with disc-count
+# mode there is no "next disc?" prompt to catch a tray closed without swapping,
+# and re-ripping disc N as disc N+1 would silently duplicate a chunk of the book.
 #
-# Both sides of that comparison must be stable TOCs. prev_toc was written by
-# read_toc_verified, and the disc in the drive is read the same way -- comparing
-# a single raw read here would let one bad read of the *same* disc look like a
-# different one, defeating the guard precisely when the drive is misbehaving.
+# Both sides of that comparison must be stable TOCs. The saved ones were written
+# by read_toc_verified, and the disc in the drive is read the same way --
+# comparing a single raw read here would let one bad read of the *same* disc look
+# like a different one, defeating the guard precisely when the drive is
+# misbehaving.
 wait_for_disc() {
-  local n="$1" prev_toc="${2:-}" waited=0 nagged=0 label probe
+  local n="$1" waited=0 nagged=0 label probe known started=$SECONDS
   probe="$WORKDIR/.probe-toc"
+  WAIT_ALERTED=0
 
   label="disc $n"
   if [[ -n "$DISC_TOTAL" ]]; then label="disc $n of $DISC_TOTAL"; fi
@@ -351,21 +380,21 @@ wait_for_disc() {
     if disc_present; then
       # If no stable TOC can be had, stop waiting and let rip_disc read it
       # again and fail with a proper diagnostic rather than stalling here.
-      if [[ -n "$prev_toc" && -s "$prev_toc" ]] \
-        && read_toc_verified "$probe" && [[ -s "$probe" ]] \
-        && cmp -s "$probe" "$prev_toc"; then
-        if (( nagged == 0 )); then
-          printf '\r%*s\r' 72 ''
-          printf '  %sthat is the disc just ripped -- swap in %s%s\n' "$C_Y" "$label" "$C_0"
-          nagged=1
-        fi
-      else
-        break
+      known=""
+      if (( DISCS_DONE > 0 )) && read_toc_verified "$probe" && [[ -s "$probe" ]]; then
+        known="$(known_disc "$probe")"
+      fi
+      [[ -n "$known" ]] || break
+      if (( nagged == 0 )); then
+        printf '\r%*s\r' 72 ''
+        printf '  %sthat is disc %d, already ripped -- swap in %s%s\n' "$C_Y" "$known" "$label" "$C_0"
+        nagged=1
       fi
     elif (( waited == 0 )); then
       printf '  %sInsert %s and close the tray...%s' "$C_DIM" "$label" "$C_0"
     fi
     waited=1
+    alert_long_wait "$n" "$started"
     sleep 2
     require_device
   done
@@ -381,9 +410,10 @@ wait_for_disc() {
 # Wait for one particular disc, known by the table of contents saved when it was
 # first ripped. Used to go back for missing tracks.
 wait_for_this_disc() {
-  local n="$1" toc probe nagged=0
+  local n="$1" toc probe nagged=0 started=$SECONDS
   toc="$(toc_path "$n")"
   probe="$WORKDIR/.probe-toc"
+  WAIT_ALERTED=0
   printf '  %sInsert disc %d and close the tray...%s\n' "$C_DIM" "$n" "$C_0"
   while true; do
     if disc_present && read_toc_verified "$probe" && [[ -s "$probe" ]]; then
@@ -393,6 +423,7 @@ wait_for_this_disc() {
         nagged=1
       fi
     fi
+    alert_long_wait "$n" "$started"
     sleep 2
     require_device
   done
@@ -590,50 +621,87 @@ track_limit() {
   fi
 }
 
+# Run cdparanoia, for at most LIMIT seconds (0: as long as it takes). Returns 124
+# or 137 if it had to be stopped.
+#
+# In the background, so that ripbook stays in charge: `timeout` waits for as long
+# as the process takes to die, and one stuck in the kernel on a broken drive may
+# never do so.
+CHILD=""
+run_cdparanoia() {
+  local limit="$1" log="$2" rc=0 started=$SECONDS
+  shift 2
+  timeout -k 10 "$limit" cdparanoia "$@" </dev/null >"$log" 2>&1 &
+  CHILD=$!
+  while kill -0 "$CHILD" 2>/dev/null; do
+    if (( limit > 0 && SECONDS - started > limit + 120 )); then
+      CHILD=""
+      die "the drive has stopped responding, and cdparanoia cannot be stopped. Power-cycle the drive, then: ripbook --resume $SLUG"
+    fi
+    sleep 1
+  done
+  wait "$CHILD" || rc=$?
+  CHILD=""
+  return "$rc"
+}
+
 # rip_track DISC TRACK SECTORS LIMIT TRIES [cdparanoia options]
 #
-# Returns nonzero if the track could not be read, with the reason in TRACK_WHY.
-# A stall is not retried here: another go would likely cost as long again.
+# Returns nonzero if the track could not be read, with the reason in TRACK_WHY
+# and TRACK_FAULT set to stall, scratch or error. Only errors are retried here:
+# another go at the others would likely cost as long again.
 #
-# Each track is a fresh open/read/close of the drive. Cheap USB drives
-# intermittently hand back a garbage TOC on one of those opens. Sometimes that
-# surfaces as "Invalid track number" on a track that reads fine moments later;
-# sometimes cdparanoia cheerfully rips straight past the track boundary and
-# reports success. The second kind is the dangerous one, so verify the length
-# rather than trusting the exit status.
+# Exiting successfully proves little:
+#
+# - Each track is a fresh open/read/close of the drive. Cheap USB drives
+#   intermittently hand back a garbage TOC on one of those opens. Sometimes that
+#   surfaces as "Invalid track number" on a track that reads fine moments later;
+#   sometimes cdparanoia cheerfully rips straight past the track boundary. So
+#   check the length.
+# - After 20 tries at one spot cdparanoia gives up, fills it with whatever it
+#   has, and carries on. Only the progress log (-e) says so, as a "skip". Such a
+#   copy is put by as .glitchy, for --allow-damaged.
 TRACK_WHY=""
+TRACK_FAULT=""
 TRACK_TRIES=0
 TRACK_SECS=0
 rip_track() {
-  local disc="$1" n="$2" sectors="$3" limit="$4" tries="$5" out log rc started=$SECONDS
+  local disc="$1" n="$2" sectors="$3" limit="$4" tries="$5" out log rc skips said started=$SECONDS
   shift 5
-  local -a args=(-d "$DEVICE" -w "$@")
+  local -a args=(-d "$DEVICE" -e -w "$@")
   if [[ $FAST -eq 1 ]]; then args+=(-Z); fi
   out="$(wav_path "$disc" "$n")"
   log="$WORKDIR/.cdparanoia.log"
-  TRACK_WHY=""
   TRACK_TRIES=0
 
   while true; do
     TRACK_TRIES=$(( TRACK_TRIES + 1 ))
+    TRACK_WHY=""
+    TRACK_FAULT=error
     rc=0
-    # --foreground, or Ctrl-C would not reach cdparanoia
-    timeout --foreground -k 10 "$limit" \
-      cdparanoia "${args[@]}" "$n" "$out.part" </dev/null >"$log" 2>&1 || rc=$?
+    run_cdparanoia "$limit" "$log" "${args[@]}" "$n" "$out.part" || rc=$?
     TRACK_SECS=$(( SECONDS - started ))
+    skips="$(grep -c '^##: .*\[skip\]' "$log" || true)"
 
-    if (( rc == 0 )) && right_length "$out.part" "$sectors"; then
-      mv "$out.part" "$out"
-      rm -f "$log"
-      return 0
-    elif (( rc == 124 || rc == 137 )); then
+    if (( rc == 124 || rc == 137 )); then
+      TRACK_FAULT=stall
       TRACK_WHY="stalled: not done after ${limit}s"
     elif (( rc != 0 )); then
-      TRACK_WHY="cdparanoia reported an error"
+      # Its last words, leaving out the progress lines
+      said="$(tr '\r' '\n' <"$log" | grep -v '^##:' | grep '[^[:space:]]' | tail -n 1 | tr -d '\000-\037' | cut -c1-200 || true)"
+      TRACK_WHY="cdparanoia failed: ${said:-exit $rc}"
     elif [[ ! -s "$out.part" ]]; then
       TRACK_WHY="produced no audio"
-    else
+    elif ! right_length "$out.part" "$sectors"; then
       TRACK_WHY="wrong length: got $(( $(stat -c %s "$out.part") / 176400 ))s, disc says $(( sectors / 75 ))s"
+    elif (( skips > 0 )); then
+      TRACK_FAULT=scratch
+      TRACK_WHY="scratched: cdparanoia gave up on $skips spot(s)"
+      mv "$out.part" "$out.glitchy"
+    else
+      mv "$out.part" "$out"
+      rm -f "$log" "$out.glitchy"
+      return 0
     fi
     rm -f "$out.part"
 
@@ -641,7 +709,7 @@ rip_track() {
       printf '%sFAILED%s\n' "$C_R" "$C_0"
       die "the drive fell off the bus mid-rip ($DEVICE is gone). Reconnect it, then: ripbook --resume $SLUG"
     fi
-    if (( rc == 124 || rc == 137 || TRACK_TRIES >= tries )); then
+    if [[ "$TRACK_FAULT" != error ]] || (( TRACK_TRIES >= tries )); then
       rm -f "$log"
       sleep 3
       return 1
@@ -651,23 +719,44 @@ rip_track() {
   done
 }
 
-# Rip whatever is missing from one disc. Tracks that stall or fail are set aside
-# so they cannot hold up the rest, then get one longer try at the end. Any still
-# missing after that are noted; the encode checks for them.
+# Settle for a damaged copy of a track: the one put by if there is one, or else,
+# given a LIMIT, one read without any error correction. The note comes first, so
+# that dying in between cannot leave damage nobody is told about.
+take_damaged() {
+  local disc="$1" n="$2" sectors="$3" limit="${4:-}" out
+  out="$(wav_path "$disc" "$n")"
+  if right_length "$out.glitchy" "$sectors"; then
+    note_problem "$disc" "$n" damaged "some spots could not be read; expect glitches"
+    mv "$out.glitchy" "$out"
+  elif [[ -n "$limit" ]]; then
+    note_problem "$disc" "$n" damaged "read without error correction; expect glitches"
+    rip_track "$disc" "$n" "$sectors" "$limit" 1 -Z || return 1
+  else
+    return 1
+  fi
+}
+
+# Rip whatever is missing from one disc. Tracks that fail are set aside so they
+# cannot hold up the rest, then get one longer try at the end. Any still missing
+# after that are noted; the encode checks for them.
 rip_disc() {
   local disc="$1" toc_file
   toc_file="$(toc_path "$disc")"
 
-  if ! read_toc_verified "$toc_file"; then
-    if [[ -n "$TOC_ERROR" ]]; then
-      die "cannot read $DEVICE: $TOC_ERROR"
+  # A finished disc keeps the TOC it has: wait_for_this_disc just checked it, and
+  # a bad read now would lose track of what is missing.
+  if (( disc > DISCS_DONE )); then
+    if ! read_toc_verified "$toc_file"; then
+      if [[ -n "$TOC_ERROR" ]]; then
+        die "cannot read $DEVICE: $TOC_ERROR"
+      fi
+      die "drive could not produce a consistent table of contents for disc $disc after $TOC_ATTEMPTS tries -- clean the disc and retry with: ripbook --resume $SLUG"
     fi
-    die "drive could not produce a consistent table of contents for disc $disc after $TOC_ATTEMPTS tries -- clean the disc and retry with: ripbook --resume $SLUG"
   fi
   [[ -s "$toc_file" ]] || die "no audio tracks on disc $disc (is it a data disc?)"
 
-  local total n sectors begin secs out limit item
-  local -a aside=() names=()
+  local total n sectors begin secs out limit item errors=0
+  local -a aside=()
   total="$(wc -l <"$toc_file")"
   info "Disc $disc: $total tracks"
 
@@ -691,33 +780,42 @@ rip_disc() {
         note_problem "$disc" "$n" recovered "read on a later try"
       elif (( TRACK_TRIES > 1 )); then
         note_problem "$disc" "$n" retried "took $TRACK_TRIES tries"
-      elif (( limit > 0 && TRACK_SECS * 2 > limit )); then
+      elif (( TRACK_SECS > 30 && limit > 0 && TRACK_SECS * 2 > limit )); then
         note_problem "$disc" "$n" slow "took ${TRACK_SECS}s"
       fi
     else
       printf '%sset aside%s (%s)\n' "$C_Y" "$C_0" "$TRACK_WHY"
       note_problem "$disc" "$n" missing "$TRACK_WHY"
+      if (( ${#aside[@]} == 0 )); then
+        notify 3 "ripbook: trouble on disc $disc" \
+          "$TITLE: set aside track $n of disc $disc ($TRACK_WHY). Carrying on; leave the disc in."
+      fi
       aside+=("$n $sectors")
-      names+=("$n")
+      if [[ "$TRACK_FAULT" == error ]]; then errors=$(( errors + 1 )); fi
     fi
   done 3<"$toc_file"
 
   (( ${#aside[@]} > 0 )) || return 0
 
-  notify 3 "ripbook: trouble on disc $disc" \
-    "$TITLE: set aside track(s) ${names[*]} of disc $disc. Trying them once more; leave the disc in."
+  # Scratches do not make every single track fail outright. A full disk or a sick
+  # drive does, and would do the same to every disc after this one.
+  if (( total > 1 && errors == total )); then
+    die "no track of disc $disc could be read, the last because: $TRACK_WHY"
+  fi
+
   info "Disc $disc: trying ${#aside[@]} track(s) again, for longer"
   for item in "${aside[@]}"; do
     read -r n sectors <<<"$item"
     limit="$(track_limit "$sectors")"
     printf '  track %2d/%-2d  ' "$n" "$total"
-    if rip_track "$disc" "$n" "$sectors" $(( limit * 4 )) 1; then
+    # Never giving up on a spot (-z) is safe only with a time limit
+    local -a harder=()
+    if (( limit > 0 )); then harder=(-z); fi
+    if rip_track "$disc" "$n" "$sectors" $(( limit * 4 )) 1 "${harder[@]}"; then
       printf '%sok%s\n' "$C_G" "$C_0"
       note_problem "$disc" "$n" recovered "needed a second try of ${TRACK_SECS}s"
-    elif [[ $ALLOW_DAMAGED -eq 1 ]] \
-      && rip_track "$disc" "$n" "$sectors" $(( limit * 4 )) 1 -Z; then
-      printf '%sdamaged%s (read without error correction)\n' "$C_Y" "$C_0"
-      note_problem "$disc" "$n" damaged "read without error correction; expect glitches"
+    elif [[ $ALLOW_DAMAGED -eq 1 ]] && take_damaged "$disc" "$n" "$sectors" $(( limit * 4 )); then
+      printf '%sdamaged%s (expect glitches)\n' "$C_Y" "$C_0"
     else
       printf '%smissing%s (%s)\n' "$C_R" "$C_0" "$TRACK_WHY"
       note_problem "$disc" "$n" missing "$TRACK_WHY"
@@ -731,7 +829,7 @@ missing_tracks() {
   local disc toc n sectors begin
   for (( disc = 1; disc <= DISCS_DONE; disc++ )); do
     toc="$(toc_path "$disc")"
-    [[ -s "$toc" ]] || continue
+    [[ -s "$toc" ]] || die "$toc is missing, so there is no telling whether disc $disc is complete"
     while read -r n sectors begin; do
       : "$begin"
       right_length "$(wav_path "$disc" "$n")" "$sectors" || printf '%d %d\n' "$disc" "$n"
@@ -741,14 +839,25 @@ missing_tracks() {
 
 all_discs_done() { [[ -n "$DISC_TOTAL" ]] && (( DISCS_DONE >= DISC_TOTAL )); }
 
-eject_disc() { eject "$DEVICE" >/dev/null 2>&1 || warn "could not eject $DEVICE"; }
+eject_disc() { timeout -k 10 60 eject "$DEVICE" >/dev/null 2>&1 || warn "could not eject $DEVICE"; }
 
 # Every disc has had its turn, but some tracks are missing: ask for those discs
 # again.
 recover_missing() {
-  local disc
+  local disc n list
   local -a discs=()
-  mapfile -t discs < <(missing_tracks | cut -d' ' -f1 | uniq)
+  if [[ $ALLOW_DAMAGED -eq 1 ]]; then
+    list="$(missing_tracks)"
+    while read -r disc n; do
+      [[ -n "$disc" ]] || continue
+      if take_damaged "$disc" "$n" "$(awk -v n="$n" '$1 == n { print $2 }' "$(toc_path "$disc")")"; then
+        info "Took the damaged copy of disc $disc track $n"
+      fi
+    done <<<"$list"
+  fi
+  list="$(missing_tracks)"
+  [[ -n "$list" ]] || return 0
+  mapfile -t discs < <(cut -d' ' -f1 <<<"$list" | uniq)
   for disc in "${discs[@]}"; do
     echo
     info "Going back for missing tracks on disc $disc"
@@ -765,8 +874,15 @@ declare -A CHAPTERS=()
 
 encode_book() {
   local concat="$WORKDIR/concat.txt" meta="$WORKDIR/chapters.ffmeta"
+  local disc n sectors begin
   local -a wavs=()
-  mapfile -t wavs < <(find "$WORKDIR" -maxdepth 1 -name 'disc*-track*.wav' -print | sort)
+  # Exactly the tracks on the discs. Whatever else is lying about stays out.
+  for (( disc = 1; disc <= DISCS_DONE; disc++ )); do
+    while read -r n sectors begin; do
+      : "$sectors" "$begin"
+      wavs+=("$(wav_path "$disc" "$n")")
+    done <"$(toc_path "$disc")"
+  done
   [[ ${#wavs[@]} -gt 0 ]] || die "no ripped tracks found in $WORKDIR"
 
   info "Encoding ${#wavs[@]} tracks to m4b (${BITRATE}, $([[ $CHANNELS -eq 1 ]] && echo mono || echo stereo))"
@@ -861,6 +977,7 @@ print_report() {
 INTERRUPTED=0
 on_exit() {
   local rc=$?
+  if [[ -n "$CHILD" ]]; then kill "$CHILD" 2>/dev/null || true; fi
   if (( rc != 0 && INTERRUPTED == 0 )); then
     notify 4 "ripbook stopped" "$TITLE: ${LAST_ERROR:-ripbook failed (exit $rc)}"
   fi
@@ -917,6 +1034,11 @@ else
   if [[ -f "$STATE" ]]; then
     warn "a book with slug '$SLUG' is already in progress; resuming it"
     DISCS_DONE="$(jq -r '.discs_done // 0' "$STATE")"
+    if [[ -n "$DISC_TOTAL" ]]; then
+      state_set disc_total "$DISC_TOTAL"
+    else
+      DISC_TOTAL="$(state_get disc_total)"
+    fi
   else
     mkdir -p "$WORKDIR"
     jq -n \
@@ -940,6 +1062,8 @@ if [[ $HANDS_FREE -eq 1 && -e "$FINAL" ]]; then
 fi
 
 trap 'INTERRUPTED=1; echo; warn "interrupted -- resume with: ripbook --resume $SLUG"; exit 130' INT
+trap 'LAST_ERROR="it was told to stop"; exit 143' TERM
+trap 'LAST_ERROR="its terminal closed"; exit 129' HUP
 trap on_exit EXIT
 
 if [[ $ENCODE_ONLY -eq 0 ]]; then
@@ -950,14 +1074,7 @@ if [[ $ENCODE_ONLY -eq 0 ]]; then
     disc=$(( DISCS_DONE + 1 ))
     echo
 
-    # Once a disc has been ripped, hand its TOC to the next wait so the same
-    # disc going back in is spotted rather than ripped twice.
-    prev_toc=""
-    if (( disc > 1 )); then
-      prev_toc="$(toc_path $(( disc - 1 )))"
-    fi
-
-    wait_for_disc "$disc" "$prev_toc"
+    wait_for_disc "$disc"
     rip_disc "$disc"
     DISCS_DONE="$disc"
     state_set_num discs_done "$DISCS_DONE"
@@ -976,15 +1093,23 @@ if [[ $ENCODE_ONLY -eq 0 ]]; then
       fi
     else
       echo
-      if ! confirm "Ripped $DISCS_DONE disc(s). Another disc?"; then
-        # Remembered, so that a resume goes back for missing tracks instead of
-        # asking for a disc that does not exist.
+      more=0
+      confirm "Ripped $DISCS_DONE disc(s). Another disc?" || more=$?
+      if (( more != 0 )); then
         DISC_TOTAL="$DISCS_DONE"
-        state_set disc_total "$DISC_TOTAL"
+        # A real "no" is remembered, so that a resume goes back for missing tracks
+        # instead of asking for a disc that does not exist.
+        if (( more == 1 )); then state_set disc_total "$DISC_TOTAL"; fi
         break
       fi
     fi
   done
+fi
+
+# --encode-only can come at any point. A TOC beyond the finished discs belongs to
+# one that was being ripped.
+if ! all_discs_done && [[ -n "$DISC_TOTAL" || -e "$(toc_path $(( DISCS_DONE + 1 )))" ]]; then
+  die "only $DISCS_DONE${DISC_TOTAL:+ of $DISC_TOTAL} disc(s) finished. Carry on with: ripbook --resume $SLUG (or, if that is the whole book, add --discs $DISCS_DONE)"
 fi
 
 missing="$(missing_tracks | awk '{ printf "%sdisc %d track %d", (NR > 1 ? ", " : ""), $1, $2 }')"
@@ -993,6 +1118,7 @@ if [[ -n "$missing" ]]; then
   echo
   info "Everything else is ripped and kept. Clean the disc(s), then: ripbook --resume $SLUG"
   info "Or add --allow-damaged to accept those tracks with glitches"
+  info "(those cdparanoia got through, giving up on some spots, need no disc for that)"
   die "not building the book yet, missing: $missing"
 fi
 

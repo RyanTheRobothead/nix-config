@@ -329,16 +329,18 @@ rips each disc with `cdparanoia` and ejects. When the book's disc count is known
 blank to be asked "another disc?" after each instead. Once every disc is in, it
 concatenates them into one AAC `.m4b` with a chapter per CD track.
 
-`eject` is advisory and this drive frequently ignores it, so `ripbook` always waits for a
+`eject` is advisory and this drive frequently ignores it, so `ripbook` waits for a
 keypress before looking for the next disc rather than spinning on the one still in the
-tray. It also compares each newly loaded disc against the previous one's TOC and refuses
-to rip the same disc twice, in case the swap did not actually happen.
+tray (`--hands-free` watches the drive instead). It also compares each newly loaded disc
+against the TOCs of those already ripped and refuses to rip the same disc twice, in case the
+swap did not actually happen.
 
 Output follows the Audiobookshelf directory convention:
 `<library>/<Author>/[<Series>/][Vol N - ][Year - ]<Title>[ {Narrator}]/<Title>.m4b`
 
 Intermediate WAVs and resume state live under `services.audiobookRipper.workDir`
-(~700 MB per disc); they are deleted after a successful encode unless `--keep`.
+(~700 MB per disc); they are deleted after a successful encode unless `--keep`
+or some tracks are damaged.
 Rips are resumable at track granularity, so a failed disc only re-reads what is missing.
 
 **Correctness guards.** The USB drive intermittently returns a corrupt table of contents
@@ -353,14 +355,16 @@ so `ripbook` defends against them:
   (`--retries`, default 3). Resumed rips re-validate already-present files.
 
 **Scratched discs.** `cdparanoia` can work on a scratch for hours without an error, so a
-track gets 60 s plus half its playing time (`--stall-limit` changes it). One that stalls or
-keeps failing is set aside, the rest of the disc is ripped, and it then gets one try four
-times as long. If it is still missing, the other discs carry on but the book is not built:
-`ripbook` names the missing tracks and exits nonzero. Clean those discs and `--resume`, which
-asks for them by number and reads only what is missing, or add `--allow-damaged` to take the
-tracks without error correction. A report at the end lists every track that gave trouble,
-with its time in the book. `modules/nixos/ripbook-test.sh` covers this with a fake drive, as
-part of building aegis.
+track gets 60 s plus half its playing time (`--stall-limit` changes it). It can also give up
+on a spot, fill it in and exit successfully; only its progress log shows that, so `ripbook`
+reads it. A track that stalls, has such spots or keeps failing is set aside, the rest of the
+disc is ripped, and it then gets one try four times as long. If it is still missing, the
+other discs carry on but the book is not built: `ripbook` names the missing tracks and exits
+nonzero. Clean those discs and `--resume`, which asks for them by number and reads only what
+is missing, or add `--allow-damaged` to take the best copy there is. A report at the end
+lists every track that gave trouble, with its time in the book. When any is damaged the WAVs
+are kept. `modules/nixos/ripbook-test.sh` covers this with a fake drive, as part of building
+aegis.
 
 Occasional `retry` lines during a rip are the drive, not a bug.
 
