@@ -17,11 +17,12 @@ let
     runtimeInputs = with pkgs; [
       cdparanoia # error-corrected CD audio extraction
       ffmpeg # encoding, chapter metadata, duration probing
-      curl # MusicBrainz lookups
+      curl # MusicBrainz lookups, phone alerts
       jq # state file + MusicBrainz JSON
       python3 # MusicBrainz disc ID (SHA-1 over the TOC)
       util-linux # eject
       coreutils
+      diffutils # cmp, to tell discs apart
       findutils
       gnugrep
       gnused
@@ -33,6 +34,8 @@ let
       RIPBOOK_DEVICE_DEFAULT=${lib.escapeShellArg cfg.device}
       RIPBOOK_BITRATE_DEFAULT=${lib.escapeShellArg cfg.bitrate}
       RIPBOOK_CHANNELS_DEFAULT=${if cfg.stereo then "2" else "1"}
+      RIPBOOK_NTFY_URL_DEFAULT=${lib.escapeShellArg cfg.ntfyUrl}
+      RIPBOOK_NTFY_TOKEN_FILE_DEFAULT=${lib.escapeShellArg cfg.ntfyTokenFile}
       RIPBOOK_CONTACT_DEFAULT=${lib.escapeShellArg cfg.contact}
     ''
     + builtins.readFile ./ripbook.sh;
@@ -95,6 +98,22 @@ in
       '';
     };
 
+    ntfyUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      example = "https://ntfy.example.com";
+      description = "ntfy server that {command}`ripbook --notify` posts to, on the `alerts` topic.";
+    };
+
+    ntfyTokenFile = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      description = ''
+        File holding the access token for {option}`services.audiobookRipper.ntfyUrl`.
+        Must be readable by {option}`services.audiobookRipper.user`.
+      '';
+    };
+
     user = lib.mkOption {
       type = lib.types.str;
       description = ''
@@ -106,6 +125,13 @@ in
 
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [ ripbook ];
+
+    system.checks = [
+      (pkgs.runCommand "ripbook-test" { nativeBuildInputs = [ pkgs.jq ]; } ''
+        bash ${./ripbook-test.sh} ${./ripbook.sh}
+        touch $out
+      '')
+    ];
 
     users.users.${cfg.user}.extraGroups = [ "cdrom" ];
 
