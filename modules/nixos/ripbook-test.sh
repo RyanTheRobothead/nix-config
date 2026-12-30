@@ -16,17 +16,23 @@ fake() {
 
 # The drive. $WORK/tray lists the discs that will be put in, one a line; eject
 # takes out the first. "2 stuck" is a disc 2 that eject leaves in until the
-# drive has been asked about it 6 more times. Disc N has N+1 tracks of 4 seconds.
+# drive has been asked about it 12 more times. Disc N has N+1 tracks of 4 seconds.
+# If $WORK/toc-fails holds a number N, every Nth time it is asked, that fails.
 # $WORK/bad lists "disc track fault", where fault is one of
 #   hang      never finishes, unless read without error correction
 #   hang-once hangs the first time only
 #   dead      always an error
 #   skip      gives up on a spot, and says so only in the progress log
-#   skip-once the same, unless told never to give up (-z)
+#   silence   without error correction, leaves silence, and only the log says so
+#   skip-once the same as skip, unless told never to give up (-z)
 #   short     claims success, but stops early, the first time only
 fake cdparanoia <<'FAKE'
 read -r disc how <"$WORK/tray" || { echo "no disc" >&2; exit 1; }
 if [[ " $* " == *" -Q "* ]]; then
+  if [[ -e "$WORK/toc-fails" ]]; then
+    echo >>"$WORK/asked"
+    if (($(wc -l <"$WORK/asked") % $(<"$WORK/toc-fails") == 0)); then echo "drive hiccup" >&2; exit 1; fi
+  fi
   if [[ "$how" == ejecting* ]]; then
     left=${how#ejecting}
     if ((left == 0)); then sed -i 1d "$WORK/tray"; else sed -i "1s/.*/$disc ejecting$((left - 1))/" "$WORK/tray"; fi
@@ -45,6 +51,7 @@ case "$fault" in
   hang) [[ " $* " == *" -Z "* ]] || exec "$REAL_SLEEP" 60 ;;
   hang-once) [[ -e "$again" ]] || { touch "$again"; exec "$REAL_SLEEP" 60; } ;;
   dead) echo "$(printf '##: 0 [read] @ 1\n\n004: Something broke')" >&2; exit 1 ;;
+  silence) [[ " $* " != *" -Z "* ]] || echo "##: 12 [transport error] @ 1234" >&2 ;;
   skip) [[ " $* " == *" -Z "* ]] || echo "##: 6 [skip] @ 1234" >&2 ;;
   skip-once) [[ " $* " == *" -z "* ]] || echo "##: 6 [skip] @ 1234" >&2 ;;
   short) [[ -e "$again" ]] || { touch "$again"; size=100000; } ;;
@@ -53,12 +60,12 @@ truncate -s "$size" "$out"
 FAKE
 fake eject <<'FAKE'
 read -r disc how <"$WORK/tray" || exit 0
-if [[ "$how" == stuck ]]; then sed -i "1s/.*/$disc ejecting6/" "$WORK/tray"; else sed -i 1d "$WORK/tray"; fi
+if [[ "$how" == stuck ]]; then sed -i "1s/.*/$disc ejecting12/" "$WORK/tray"; else sed -i 1d "$WORK/tray"; fi
 FAKE
 fake sleep <<<'exec "$REAL_SLEEP" 0.01'
 fake ffprobe <<<'echo $((($(stat -c %s "${*: -1}") - 44) / 176400))'
 fake ffmpeg <<'FAKE'
-cp "$WORK/books/a-b/chapters.ffmeta" "$WORK/meta"
+cp "$WORK"/books/*/chapters.ffmeta "$WORK/meta"
 echo book >"${*: -1}"
 FAKE
 fake curl <<'FAKE'
@@ -83,15 +90,33 @@ name=""
 begin() {
   name=$1
   shift
-  rm -rf "$work"/{library,books,posts,reads,offline,meta} "$work"/seen-*
+  rm -rf "$work"/{library,books,posts,reads,offline,meta,toc-fails,asked} "$work"/seen-*
   : >"$work/bad"
   : >"$work/posts"
   tray "$@"
 }
-tray() { printf '%s\n' "$@" >"$work/tray"; : >"$work/reads"; }
+tray() { printf '%s\n' "$@" >"$work/tray"; : >"$work/reads"; : >"$work/out"; }
 run() {
   rc=0
   timeout 300 "$BASH" -euo pipefail "$script" "$@" >"$work/out" 2>&1 <"${stdin:-/dev/null}" || rc=$?
+}
+# signalled SIGNAL "DISC TRACK" DISCS DISC...: put in these discs, start on a
+# book of DISCS, and signal ripbook once it gets to that track, which hangs
+signalled() {
+  local signal=$1 at=$2 discs=$3 pid
+  shift 3
+  rc=0
+  echo "$at hang" >>"$work/bad"
+  tray "$@"
+  "$BASH" -euo pipefail "$script" "${new[@]}" --stall-limit 0 --retries 1 --discs "$discs" \
+    >"$work/out" 2>&1 </dev/null &
+  pid=$!
+  for _ in {1..5000}; do
+    if grep -q "^$at " "$work/reads"; then break; fi
+    "$real_sleep" 0.05
+  done
+  kill "-$signal" "$pid"
+  wait "$pid" || rc=$?
 }
 check() {
   if eval "$2"; then
@@ -143,7 +168,6 @@ tray 2 1
   if grep -q "not disc 1" "$work/out" 2>/dev/null; then echo 1 >"$work/tray"; break; fi
   "$real_sleep" 0.05
 done) &
-: >"$work/out"
 run --resume a-b --hands-free
 wait
 check "is read from the right disc on resume" '[[ $rc == 0 && $(cut -d" " -f1,2 "$work/reads") == "1 2" ]]'
@@ -165,6 +189,44 @@ tray
 run --resume a-b --allow-damaged
 check "can be accepted without the disc" '[[ $rc == 0 && ! -s "$work/reads" && $(chapters) == 2 ]]'
 check "is reported as damage" 'grep -q "damaged   disc 1 track 1, chapter 1" "$work/out"'
+
+begin "damage accepted part-way through a book" 1
+echo "1 1 skip" >"$work/bad"
+signalled TERM "2 1" 2 1 2
+echo "1 1 skip" >"$work/bad"
+tray 2
+run --resume a-b --allow-damaged
+check "takes the copy it has" '[[ $rc == 0 && $(chapters) == 5 ]] && ! grep -q "^1 " "$work/reads"'
+
+begin "failed reads with --fast" 1
+echo "1 1 silence" >"$work/bad"
+run "${new[@]}" --discs 1 --fast
+check "are not passed off as fine" '[[ $rc != 0 && ! -e "$book" ]]'
+run --resume a-b --allow-damaged
+check "can be accepted" '[[ $rc == 0 ]] && grep -q "damaged   disc 1 track 1" "$work/out"'
+
+begin "title without a letter a-z" 1
+mkdir -p "$work/books/other"
+run --author 村上 --title 海辺 --hands-free --stall-limit 2 --discs 1
+check "leaves other books' rips alone" '[[ $rc == 0 && -d "$work/books/other" && $(ls "$work/books") == other ]]'
+
+begin "no answer about more discs" 1 2
+stdin=$work/answers
+printf '%s\n' A B "" "" "" "" y >"$stdin"
+run --no-lookup
+stdin=
+check "doesn't end the book early" '[[ $rc != 0 && ! -e "$book" && $(state .disc_total) == "" ]]'
+run --encode-only a-b
+check "nor does --encode-only" '[[ $rc != 0 && ! -e "$book" ]]'
+run --encode-only a-b --discs 1
+check "until told that was all" '[[ $rc == 0 && $(chapters) == 2 ]]'
+
+begin "resumed with another disc" 1
+signalled TERM "1 2" 1 1
+: >"$work/bad"
+tray 2
+run --resume a-b
+check "doesn't mix the two" '[[ $rc == 0 && $(wc -l <"$work/reads") == 3 && $(chapters) == 3 ]]'
 
 begin "scratch that yields to persistence" 1
 echo "1 1 skip-once" >"$work/bad"
@@ -192,6 +254,30 @@ begin "same disc left in" "1 stuck" 2
 run "${new[@]}" --discs 2
 check "isn't ripped twice" '[[ $rc == 0 && $(cut -d" " -f1,2 "$work/reads" | paste -sd,) == "1 1,1 2,2 1,2 2,2 3" ]]'
 
+# The drive hiccups while the same disc is still in: that must not make it look new
+for every in 2 3 4 5 7; do
+  begin "same disc left in, 1 in $every looks at it failing" "1 stuck" "2 stuck" 3
+  echo "$every" >"$work/toc-fails"
+  # Two reads in a row have to agree, which at 2 they never get to
+  if ((every > 2)); then
+    run "${new[@]}" --discs 3
+    check "isn't ripped twice" '[[ $rc == 0 && $(cut -d" " -f1 "$work/reads" | uniq -c | tr -s " \n" " ") == " 2 1 3 2 4 3 " ]]'
+  else
+    RIPBOOK_WAIT_ALERT=1 timeout 6 "$BASH" -euo pipefail "$script" "${new[@]}" --discs 3 >"$work/out" 2>&1 </dev/null || rc=$?
+    check "is waited out, with an alert" '[[ ! -s "$work/reads" ]] && grep -q "is waiting for disc 1$" "$work/posts"'
+  fi
+done
+
+begin "drive that hangs for good" 1 2
+echo "1 1 hang" >"$work/bad"
+# An exported function hides the builtin: signals sent do nothing
+kill() { if [[ "$1" == -0 ]]; then builtin kill "$@"; fi; }
+export -f kill
+RIPBOOK_KILL_GRACE=1 run "${new[@]}" --discs 2
+unset -f kill
+check "ends the rip" '[[ $rc != 0 && $(wc -l <"$work/reads") == 1 ]] && grep -q "Power-cycle the drive" "$work/out"'
+check "sends an alert" 'grep -q "^alerts 4 ripbook stopped$" "$work/posts"'
+
 begin "earlier disc put in again" 1 2 1
 (for _ in {1..5000}; do
   if grep -q "that is disc 1, already ripped" "$work/out" 2>/dev/null; then echo 3 >"$work/tray"; break; fi
@@ -202,24 +288,8 @@ wait
 check "isn't ripped twice" '[[ $rc == 0 && $(chapters) == 9 && $(grep -c "^1 " "$work/reads") == 2 ]]'
 check "sends an alert while it waits" 'grep -q "^alerts 3 ripbook is waiting for disc 3$" "$work/posts"'
 
-# signalled SIGNAL "DISC TRACK" DISCS: rip DISCS discs, and signal ripbook once
-# it gets to that track
-signalled() {
-  rc=0
-  : >"$work/out"
-  "$BASH" -euo pipefail "$script" "${new[@]}" --stall-limit 0 --discs "$3" \
-    >"$work/out" 2>&1 </dev/null &
-  local pid=$!
-  for _ in {1..5000}; do
-    if grep -q "^$2 " "$work/reads"; then break; fi
-    "$real_sleep" 0.05
-  done
-  kill "-$1" "$pid"
-  wait "$pid" || rc=$?
-}
 begin "told to stop" 1
-echo "1 2 hang" >"$work/bad"
-signalled TERM "1 2" 1
+signalled TERM "1 2" 1 1
 check "sends an alert" '[[ $rc == 143 ]] && grep -q "^alerts 4 ripbook stopped$" "$work/posts"'
 : >"$work/bad"
 tray 1
@@ -227,8 +297,7 @@ run --resume a-b
 check "resumes where it was" '[[ $rc == 0 && $(cut -d" " -f1,2 "$work/reads") == "1 2" && $(chapters) == 2 ]]'
 
 begin "half-ripped book" 1 2
-echo "2 3 hang" >"$work/bad"
-signalled TERM "2 3" 3
+signalled TERM "2 3" 3 1 2
 run --encode-only a-b
 check "isn't built by --encode-only" '[[ $rc != 0 && ! -e "$book" && -e "$work/books/a-b/disc02-track001.wav" ]]'
 touch "$work/books/a-b/disc01-track009.wav"
