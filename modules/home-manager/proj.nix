@@ -76,9 +76,9 @@ let
       you changed (`git -C ${cfg.projectsDir} add -- <paths>` for new files, then
       `git -C ${cfg.projectsDir} commit -m "<slug>: ..." -- <paths>`); never run `git add -A`
       or `git commit -a` across the whole repo, since other sessions have uncommitted work
-      there. proj commits its own bookkeeping changes itself. Keep secrets, large data files
-      and anything in scratch/private/ out of commits (gitignored; a gitleaks pre-commit hook
-      scans staged files). Don't push by hand unless asked${
+      there. proj commits its own bookkeeping changes itself. Keep scratch/private/ and .env
+      uncommitted (already gitignored), and keep other secrets and large data files out too
+      (those are not gitignored)${lib.optionalString cfg.secretScan "; a gitleaks pre-commit hook scans staged files for secrets"}. Don't push by hand unless asked${
         if cfg.push then "; the proj-push.timer pushes every 15 minutes." else "."
       }
     - Never pass --force to `proj rm-repo` or `proj archive`, or run
