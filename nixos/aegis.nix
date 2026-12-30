@@ -307,6 +307,8 @@
     libraryPath = "/mnt/aegis-storage/media-storage/audiobooks";
     # Keep the multi-gigabyte intermediate WAVs off the root filesystem
     workDir = "/mnt/aegis-storage/ripbook-work";
+    ntfyUrl = "https://ntfy.ryandlewis.dev";
+    ntfyTokenFile = config.sops.secrets.ripbook_ntfy_token.path;
     contact = "ryandlewis.rl@gmail.com";
   };
 
@@ -323,6 +325,12 @@
   sops.age.keyFile = "/var/lib/sops-nix/key.txt";
   sops.age.generateKey = false;
 
+  # Aegis's ntfy token again, in a copy that whoever runs ripbook can read
+  sops.secrets.ripbook_ntfy_token = {
+    sopsFile = ../secrets/ntfy.yaml;
+    key = "ntfy_token_aegis";
+    owner = config.services.audiobookRipper.user;
+  };
   sops.secrets.restic_b2_account_id = {
     format = "yaml";
     sopsFile = ../secrets/restic.yaml;

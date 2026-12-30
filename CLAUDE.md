@@ -317,6 +317,8 @@ ripbook --discs 9            # skip the per-disc prompt; just feed discs in
 ripbook --list               # show books left half-ripped
 ripbook --resume <slug>      # continue after a failure or Ctrl-C
 ripbook --encode-only <slug> # re-encode already-ripped discs (e.g. at a new bitrate)
+# Nothing to press, just swap discs as they eject; alerts go to the phone
+ripbook --hands-free --notify --author "..." --title "..." --discs 9
 ripbook --help
 ```
 
@@ -350,8 +352,17 @@ so `ripbook` defends against them:
   2352 bytes per sector plus a 44-byte WAV header — and re-ripped on mismatch
   (`--retries`, default 3). Resumed rips re-validate already-present files.
 
-Occasional `retry` lines during a rip are the drive, not a bug. Persistent failures on
-one track mean a dirty or damaged disc.
+**Scratched discs.** `cdparanoia` can work on a scratch for hours without an error, so a
+track gets 60 s plus half its playing time (`--stall-limit` changes it). One that stalls or
+keeps failing is set aside, the rest of the disc is ripped, and it then gets one try four
+times as long. If it is still missing, the other discs carry on but the book is not built:
+`ripbook` names the missing tracks and exits nonzero. Clean those discs and `--resume`, which
+asks for them by number and reads only what is missing, or add `--allow-damaged` to take the
+tracks without error correction. A report at the end lists every track that gave trouble,
+with its time in the book. `modules/nixos/ripbook-test.sh` covers this with a fake drive, as
+part of building aegis.
+
+Occasional `retry` lines during a rip are the drive, not a bug.
 
 ## Architecture Overview
 
