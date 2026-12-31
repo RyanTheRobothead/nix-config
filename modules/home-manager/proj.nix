@@ -123,9 +123,9 @@ let
     - Rails: don't move or rewrite specs/runbooks an in-flight batch or another session is
       actively executing. Never move, reorganize or delete `scratch/private/` or move files
       into or out of it (moving loses its gitignore cover), and never touch main checkouts under
-      ${cfg.reposDir} or uncommitted user changes. For a recently active spec, move its body to
-      `specs/` and leave a 1-line stub link at the old heading; otherwise check recent commits
-      in ${cfg.projectsDir} and `proj ls`, and copy or link rather than remove when unsure.
+      ${cfg.reposDir} or uncommitted user changes. Before moving specs, check recent commits
+      (`git -C ${cfg.projectsDir} log`) and `proj ls` for live sessions; for a recently active
+      spec, move its body to `specs/` with a 1-line stub at the old heading; else copy or link.
   ''
   + lib.optionalString cfg.agentInstructions.workflow ''
 
@@ -168,8 +168,8 @@ let
       "pending retarget" while stacked -> run its builds/tests locally).
     - Authority: only when the user explicitly tells you to run (or continue) this batch's
       runbook in this session may you merge exactly the listed PRs at their recorded head
-      commits in order, run the user-agreed steps it names (approving the spec is not agreement
-      for deploys or sudo), and on a failed check merge the rollback's named reverts. Nothing
+      commits in order, run the user-agreed steps it names (approving the spec or saying "run it"
+      is not agreement for deploys or sudo), and on a failed check merge named reverts. Nothing
       else: no unlisted PRs, other deploys or sudo. At user steps, tell the user, wait for done,
       then confirm the check. Before each merge verify earlier checks passed, no auto-merge,
       default-branch base, recorded head SHA and green CI on that commit, then
@@ -245,9 +245,9 @@ let
       reverts are acceptable). For every merge step state what merging sets off by itself (CI
       applying changes, hosts auto-upgrading from default branch).
     - **Authority and user agreement**: list verbatim or precisely what deploy/sudo steps the
-      user has agreed to run (or agreed to authorize). Approval of the spec alone is NOT
-      agreement to run deploys or sudo during a batch — confirm deploy/sudo steps explicitly
-      with the user up front and record their answer in this section.
+      user has agreed to run (or agreed to authorize). Approving the spec or saying "run it" is
+      NOT agreement to run unagreed deploys or sudo during a batch — confirm deploy/sudo steps
+      explicitly with the user up front and record their answer in this section.
     - **Run log / stop state**: a section in the spec file for per-step results, merge SHAs and
       where a run stopped (keeps README Notes to a single pointer line).
 
@@ -329,8 +329,11 @@ let
     session. Authority is exactly: merge the listed PRs at their recorded head commits in
     runbook order (even when a merge deploys by itself), run the steps the user agreed to, and
     on a failed check open and merge the reverts named in that step's rollback. No unlisted PRs,
-    no other deploys or sudo. The authorization ends when the run stops (failed check, rollback,
-    user-requested change, or session end) — continuing requires the user's word in a session.
+    no other deploys or sudo. Approving the spec or saying "run it" authorizes the batch only as
+    scoped by its recorded runbook, not unagreed deploys/sudo. The authorization ends when the
+    run stops (failed check, rollback, user-requested change, or session end). A user-requested
+    change mid-run sends the affected PRs back to phase 2, and the whole batch back to review if
+    it changes the runbook. Continuing after any stop requires the user's word in a session.
 
     For each step:
     - User-owned step: tell the user exactly what to do, wait until they say it is done, then run
@@ -489,7 +492,7 @@ let
     ## Always run from the project root (or pass --config)
 
     `beans` searches upward for `.beans.yml`. Inside `<slug>/${cfg.worktreeDir}/<repo>` of a
-    code repo that has its own `.beans.yml` (like frontier_sim), upward search would find the
+    code repo that also uses beans (its own `.beans.yml`), upward search would find that
     code repo's beans instead of the project's. So run project beans commands from the
     project root, or pass `--config` explicitly:
 
@@ -555,11 +558,11 @@ let
     - Archiving: `beans archive` moves `completed` and `scrapped` beans into `.beans/archive/`
       (they stay in git and remain searchable on disk). Run it during project cleanup, not
       after every single bean.
-    - IDs and cross-project links: each project's `.beans.yml` has a short `prefix` (e.g. `hl-`,
-      `mh-`). Refer to beans in another project as plain IDs in prose (e.g. `depends on mh-a1b2`)
-      and query them via `beans --config ${cfg.projectsDir}/madsci-ha/.beans.yml show mh-a1b2`.
+    - IDs and cross-project links: each project's `.beans.yml` has a short `prefix` (e.g. `pa-`,
+      `pb-`). Refer to beans in another project as plain IDs in prose (e.g. `depends on pb-a1b2`)
+      and query them via `beans --config ${cfg.projectsDir}/proj-b/.beans.yml show pb-a1b2`.
     - Mention relevant bean IDs in commit messages in `${cfg.projectsDir}` (e.g.
-      `homelab: update backup drill (hl-a1b2)`), and reference `Bean: <id>` in PR descriptions
+      `proj-a: update backup drill (pa-a1b2)`), and reference `Bean: <id>` in PR descriptions
       when a change advances a bean — without moving `.beans/` files into the code branch.
   '';
 in
