@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main]
 
+# A new push to a PR cancels its superseded run; pushes to main never cancel
+# each other so each merge builds and populates the cache.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   nixos:
     name: NixOS - ${{ matrix.host }}
@@ -28,8 +34,12 @@ jobs:
 
       - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18
         with:
-          name: nix-community
-          skipPush: true
+          name: ryantherobothead
+          extraPullNames: nix-community
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          # Push on main and same-repo PRs (warming the cache before merge);
+          # fork PRs get no token and only pull.
+          skipPush: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
 
       - name: Build NixOS configuration
         run: nix build .#nixosConfigurations.${{ matrix.host }}.config.system.build.toplevel --show-trace
@@ -53,8 +63,12 @@ jobs:
 
       - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18
         with:
-          name: nix-community
-          skipPush: true
+          name: ryantherobothead
+          extraPullNames: nix-community
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          # Push on main and same-repo PRs (warming the cache before merge);
+          # fork PRs get no token and only pull.
+          skipPush: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
 
       - name: Build Home Manager configuration
         run: nix build ".#homeConfigurations.\"${{ matrix.config }}\".activationPackage" --show-trace
