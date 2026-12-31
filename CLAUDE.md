@@ -178,7 +178,7 @@ by starting the same unit. sudo makes sure only `main` can be applied; the rest 
 
 - **Ask.** Deploy a host only when the user says to deploy that host, each time. Merging a PR, or
   "run it", isn't that. In a batch, the user can agree to the runbook's deploy steps by name up
-  front (recorded in the project's Notes); those then need no second question.
+  front (recorded in the batch spec under `specs/`); those then need no second question.
 - **Leave to the user:** unmerged branches (`just switch`, `just deploy`), NixOS release upgrades,
   anything that migrates state (a rollback doesn't undo that), restores, provision, deprovision
   and reboots. So never start SleeperService's between 03:25 and 05:00: with a new kernel, it would
@@ -222,35 +222,42 @@ that the commit at fault needs reverting before then.
 ## Projects and worktrees (proj)
 
 `proj` (`pkgs/proj/proj.py`, a stdlib + ruamel.yaml Python script) manages projects in
-`~/projects`, each a directory with a README.md (YAML frontmatter + brief), a generated VS Code
-workspace, `scratch/`, and real git worktrees of `~/repos/*` under `<project>/repos/`.
-`~/projects` is its own private git repo; proj commits its own changes there (with
-`programs.proj.push`, the `proj-push` systemd user timer pushes it every 15 minutes while you are logged in) and a gitleaks pre-commit hook guards it.
-Agents also commit their own changes there regularly and without asking (README Notes,
-specs, scratch scripts and tools), scoped strictly to the paths they touched so they never
-sweep up another session's uncommitted work. Options are in `modules/home-manager/proj.nix` (enabled in
-`home-manager/home.nix`), which also writes the agent conventions into `~/.claude/CLAUDE.md`
-and `~/.config/opencode/AGENTS.md`.
+`~/projects`, each a flat directory with a README.md (YAML frontmatter + brief + short 1-2 line
+Notes entries linking out; frontmatter may have `parent`/`related`/`tags` for project links),
+`specs/` (self-contained specs, `.md` or offline self-contained `.html`), `notes/` (longer notes),
+a generated VS Code workspace, `scratch/` (throwaway files), and worktrees of `~/repos/*` under
+`<project>/repos/`. `~/projects` is its own private git repo; proj commits its own changes there
+(with `programs.proj.push`, the `proj-push` systemd user timer pushes it every 15 minutes while
+you are logged in) and a gitleaks pre-commit hook guards it. Agents also commit their own changes
+there regularly and without asking, scoped strictly to the paths they touched so they never
+sweep up another session's uncommitted work. Options are in `modules/home-manager/proj.nix`
+(enabled in `home-manager/home.nix`), which writes the agent conventions into `~/.claude/CLAUDE.md`
+and `~/.config/opencode/AGENTS.md`, plus progressive-disclosure skills under `~/.claude/skills/`
+(`proj-workflow` with `references/html-specs.md` when `workflow` is on, and `proj-beans`; OpenCode
+reads `~/.claude/skills` too). It also installs `pkgs.beans` (`beans` CLI), used opt-in per project
+that has `<slug>/.beans.yml` (agents never run `beans prime`).
 
 ```bash
 proj new <slug> -d "brief" -r <repo>   # project + worktree on branch <slug>
 proj add-repo <repo> [-b branch]        # inside a project
-proj ls | status | check                # overview, per-project state, unsafe/orphan worktrees
+proj ls [--parent p] [--tag t] | status | check   # overview (filter by parent/tag), state, unsafe worktrees
 proj sync [slug]                        # recreate/adopt worktrees, regenerate workspace
 proj archive <slug> | unarchive | mv    # refuse on dirty or unpushed work without --force
-proj done <worktree>                    # after merge: delete remote branch, remove worktree
+proj done <worktree-name>               # after merge: delete remote branch, remove worktree
 pcd <slug> [repo]                       # zsh: cd into a project or worktree
 pz [slug]                               # zsh: proj session, the project's zellij session
 pt [worktree]                           # zsh, in zellij: new tab in a worktree of this project
 ```
 
-The agent instructions also carry the change workflow
-(`programs.proj.agentInstructions.workflow`): define and write a spec, then implement through
-to a PR with an independent subagent review recorded as a PR comment and green CI, and merge
-(merge commit) only on the user's word, finishing with `proj done`. A change that takes several
-PRs and manual steps can run as a batch: every PR written and reviewed up front as a draft,
-then one runbook whose go authorizes exactly its listed merges, at their recorded head commits,
-in order.
+The agent instructions also carry the change workflow (`programs.proj.agentInstructions.workflow`):
+define and write a spec in `specs/<topic>.md` (or `.html`), then implement through to a PR with
+an independent subagent review recorded as a PR comment and green CI, and merge (merge commit)
+only on the user's word, finishing with `proj done`. A change that takes several PRs and manual
+steps can run as a batch: every PR written and reviewed up front as a draft, then one runbook in
+the batch spec whose go authorizes exactly its listed merges, at their recorded head commits, in
+order. Global instructions carry the invariants; `proj-workflow` holds detailed templates and
+runbooks. Agents are explicitly authorized to do project hygiene unprompted (splitting README
+bloat, spawning sibling projects, safe `proj archive`/`mv` when nothing live uses the project).
 
 Each project can have a zellij session named after its slug (`programs.proj.zellij`). `proj
 session` starts it from the project's `zellij.kdl`, or a generated layout with one tab in the

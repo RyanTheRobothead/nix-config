@@ -385,6 +385,42 @@ echo secret >"$KW/.env" && echo .env >>"$(git -C "$KW" rev-parse --git-path info
 says ", .env" proj done app -p kappa || fail "done did not list the ignored files it removed"
 ok "done refuses a remote tip the worktree lacks, unpushed commits and another branch; lists ignored files"
 
+# Project relationships: parent / related / tags in ls, status, and preserved on mutations.
+proj new org-parent -d "Base" >/dev/null
+grep -q 'specs/<topic>.md' "$PROJ_HOME/org-parent/README.md" || fail "new scaffold lacks specs/ hint"
+proj new org-child -d "Child" >/dev/null
+proj new org-sibling -d "Sibling" >/dev/null
+sed -i 's/^tags: \[\]/tags: [madsci]/; s/^links: \[\]/related: [org-sibling]\nparent: org-parent/' "$PROJ_HOME/org-child/README.md"
+sed -i 's/^links: \[\]/related: [org-child]\nparent: org-parent/' "$PROJ_HOME/org-sibling/README.md"
+sed -i 's/^links: \[\]/related: [org-missing]/' "$PROJ_HOME/org-parent/README.md"
+[ "$(proj ls --parent org-parent --slugs)" = "$(printf 'org-child\norg-sibling')" ] || fail "ls --parent"
+[ "$(proj ls --tag madsci --slugs)" = "org-child" ] || fail "ls --tag"
+[ -z "$(proj ls --parent nobody --slugs)" ] || fail "ls --parent with no matches"
+proj ls --json | python3 -c '
+import json, sys
+rows = {r["slug"]: r for r in json.load(sys.stdin)}
+c = rows["org-child"]
+assert c["parent"] == "org-parent" and c["related"] == ["org-sibling"] and c["tags"] == ["madsci"], c
+assert rows["org-parent"]["parent"] is None and rows["org-parent"]["tags"] == [], rows["org-parent"]
+' || fail "ls --json relationship fields"
+says 'parent: org-parent (active)' proj status org-child || fail "status parent line"
+says 'related: org-sibling (active)' proj status org-child || fail "status related line"
+says 'tags: madsci' proj status org-child || fail "status tags line"
+says 'related: org-missing (missing)' proj status org-parent || fail "status missing related"
+proj status org-child --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["parent"] == "org-parent" and d["tags"] == ["madsci"], d
+' || fail "status --json relationship fields"
+proj add-repo app -p org-child >/dev/null
+grep -q 'parent: org-parent' "$PROJ_HOME/org-child/README.md" || fail "add-repo lost parent"
+grep -q 'related: \[org-sibling\]' "$PROJ_HOME/org-child/README.md" || fail "add-repo lost related"
+proj archive org-parent >/dev/null
+says 'parent: org-parent (archived)' proj status org-child || fail "status archived parent"
+proj unarchive org-parent >/dev/null
+says 'parent: org-parent (active)' proj status org-child || fail "unarchive did not restore parent state"
+ok "parent/related/tags filters, JSON and status output survive add-repo, archive and unarchive"
+
 # proj never pushes the projects repo (a timer does); check reports what is unpushed.
 git init -q --bare "$T/remote/projects.git"
 git -C "$PROJ_HOME" remote add origin "$T/remote/projects.git"

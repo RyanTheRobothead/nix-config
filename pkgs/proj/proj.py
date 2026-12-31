@@ -809,7 +809,13 @@ def cmd_new(ws: Workspace, args) -> None:
     for k in ("tags", "links", "repos"):
         p.fm[k].fa.set_flow_style()
     brief = args.description or "_What is this project for, and what does done look like?_"
-    p.body = f"# {title}\n\n## Brief\n\n{brief}\n\n## Notes\n\n"
+    p.body = (
+        f"# {title}\n\n## Brief\n\n{brief}\n\n"
+        "## Notes\n\n"
+        "<!-- Keep README short (~100 lines): 1-2 line Notes entries with links. Specs go in "
+        "specs/<topic>.md or .html, long notes in notes/YYYY-MM-DD-<topic>.md; link related projects "
+        "with frontmatter parent / related / tags. -->\n"
+    )
     p.readme.write_text(p.render())
     p._loaded_text = p.readme.read_text()
     for spec in args.repo or []:
@@ -1123,16 +1129,39 @@ def _row(p: Project, z: Zellij | None = None) -> dict:
         "slug": p.slug,
         "title": str(p.fm.get("title", p.slug)),
         "status": str(p.fm.get("status", "")),
+        "parent": _parent_slug(p),
+        "related": _str_list(p.fm.get("related")),
+        "tags": _str_list(p.fm.get("tags")),
         "path": str(p.path),
         "session": z.mine(p.session, p.path) if z else None,
         "repos": repos,
     }
 
 
+def _str_list(val) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    return [str(v) for v in val if isinstance(v, str) and v.strip()]
+
+
+def _parent_slug(p: Project) -> str | None:
+    val = p.fm.get("parent")
+    return str(val) if isinstance(val, str) and val.strip() else None
+
+
+def _related_state(by_slug: dict[str, Project], slug: str) -> str:
+    target = by_slug.get(slug)
+    return str(target.fm.get("status", "active")) if target else "missing"
+
+
 def cmd_ls(ws: Workspace, args) -> None:
     projects = ws.all_projects(archived=args.all)
     if args.status:
         projects = [p for p in projects if str(p.fm.get("status")) == args.status]
+    if args.parent:
+        projects = [p for p in projects if _parent_slug(p) == args.parent]
+    if args.tag:
+        projects = [p for p in projects if args.tag in _str_list(p.fm.get("tags"))]
     if args.slugs:
         for p in projects:
             print(p.slug)
@@ -1150,8 +1179,13 @@ def cmd_ls(ws: Workspace, args) -> None:
     zcol = ws.zellij.enabled
     for r in rows:
         repos = " ".join(f"{x['name']}{x['marker']}" for x in r["repos"])
+        tags = " ".join(f"#{t}" for t in r["tags"])
         z = f"{dot.get(r['session'], ' ')} " if zcol else ""
-        print(f"{z}{r['slug']:<{w}}  {r['status']:<{sw}}  {r['title']}" + (f"  [{repos}]" if repos else ""))
+        print(
+            f"{z}{r['slug']:<{w}}  {r['status']:<{sw}}  {r['title']}"
+            + (f"  [{repos}]" if repos else "")
+            + (f"  {tags}" if tags else "")
+        )
     legend = []
     if any(x["marker"] for r in rows for x in r["repos"]):
         legend.append("* uncommitted changes   ↑n commits on no remote   ! worktree missing (proj sync)")
@@ -1172,8 +1206,16 @@ def cmd_status(ws: Workspace, args) -> None:
     if args.json:
         print(json.dumps(rows if len(rows) != 1 else rows[0], indent=2))
         return
+    by_slug = {p.slug: p for p in ws.all_projects(archived=True)}
     for r in rows:
         print(f"{r['slug']} ({r['status']}): {r['title']}\n  {r['path']}")
+        if r["parent"]:
+            print(f"  parent: {r['parent']} ({_related_state(by_slug, r['parent'])})")
+        if r["related"]:
+            rel = ", ".join(f"{s} ({_related_state(by_slug, s)})" for s in r["related"])
+            print(f"  related: {rel}")
+        if r["tags"]:
+            print(f"  tags: {', '.join(r['tags'])}")
         if ws.zellij.enabled:
             z = {"live": "running", "exited": "saved (proj session resurrects it)"}
             print(f"  zellij session: {z.get(r['session'], 'none (proj session starts one)')}")
@@ -1375,6 +1417,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-s", "--status", help="only projects with this status")
     sp.add_argument("--json", action="store_true")
     sp.add_argument("--slugs", action="store_true", help="slugs only")
+    sp.add_argument("--parent", help="only projects with this parent slug")
+    sp.add_argument("--tag", help="only projects with this tag")
 
     sp = add("status", cmd_status, "show a project's repos and their state")
     sp.add_argument("project", nargs="?", help="default: the current project, else all")
