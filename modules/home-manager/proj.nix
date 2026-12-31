@@ -108,8 +108,8 @@ let
     Treat tidying projects, splitting out files and spawning sibling projects as normal
     maintenance: do it unprompted when you notice squalor, commit scoped changes to
     ${cfg.projectsDir}, and mention it in a line or two in your reply.
-    - Split long README sections (specs, research, logs) into `specs/` or `notes/` leaving a
-      1-2 line linked stub, and group loose `scratch/` files into topic subfolders.
+    - Split long README sections into `specs/` or `notes/` with a 1-2 line linked stub left behind;
+      group loose `scratch/` files (never `scratch/private/`) into topic subfolders.
     - Spawn a sibling/sub-project when work has its own multi-change roadmap or backlog,
       distinct audience or visibility boundary (e.g. public upstream PRs vs. private work),
       or will outlive the batch: `proj new`, set `parent`/`related` frontmatter and cross-link
@@ -121,16 +121,20 @@ let
       READMEs) and `proj archive <slug>` for finished projects (`proj unarchive` restores).
       Do either only when nothing active uses it and `proj ls` shows no live zellij session.
     - Rails: don't move or rewrite specs/runbooks an in-flight batch or another session is
-      actively executing, and don't touch uncommitted user changes. Check recent commits in
-      ${cfg.projectsDir} and `proj ls`; when unsure, leave a stub link or copy rather than remove.
+      actively executing. Never move, reorganize or delete `scratch/private/` or move files
+      into or out of it (moving loses its gitignore cover), and never touch main checkouts under
+      ${cfg.reposDir} or uncommitted user changes. For a recently active spec, move its body to
+      `specs/` and leave a 1-line stub link at the old heading; otherwise check recent commits
+      in ${cfg.projectsDir} and `proj ls`, and copy or link rather than remove when unsure.
   ''
   + lib.optionalString cfg.agentInstructions.workflow ''
 
     # Workflow: from idea to merged PR
 
     Load the `proj-workflow` skill before writing a spec, opening a PR, or writing or running a
-    batch runbook (it has the full templates, reviewer prompt and merge checklist). Even if it
-    is not loaded, these invariants always hold:
+    batch runbook (it has the full templates, reviewer prompt and merge checklist), and read its
+    `references/html-specs.md` before writing any HTML spec or `.html` mockup. Even if not loaded,
+    these invariants always hold:
     1. Define: explore and agree on the change; write a self-contained spec in
        `specs/<change-topic>.md` (or `.html`) with goal, approach, out of scope and done-when,
        link it in a 1-2 line README Note and commit it to ${cfg.projectsDir}. Then wait for
@@ -195,10 +199,11 @@ let
 
     Path: `<project>/specs/<change-topic>.md` where `<change-topic>` is a short slug matching
     the intended branch topic (e.g. branch `<branchPrefix><slug>-safe-resume` pairs with
-    `specs/safe-resume.md`). For HTML specs, read `references/html-specs.md` (in this skill's
-    directory) before writing `specs/<change-topic>.html`, or keep prose canonical in `.md` and
-    link an interactive `specs/<topic>-mockup.html`. Do not create empty `specs/` folders up
-    front; create them when writing the file.
+    `specs/safe-resume.md`). For ANY HTML spec or HTML mockup — a standalone
+    `specs/<change-topic>.html` spec or a `specs/<topic>-mockup.html` companion linked from a
+    `.md` spec — read `references/html-specs.md` (in this skill's directory) before writing
+    the `.html` file. With a `.md` + `-mockup.html` pair, normative prose stays only in `.md`.
+    Do not create empty `specs/` folders up front; create them when writing the file.
 
     Markdown template:
 

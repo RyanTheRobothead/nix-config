@@ -1151,7 +1151,11 @@ def _parent_slug(p: Project) -> str | None:
 
 def _related_state(by_slug: dict[str, Project], slug: str) -> str:
     target = by_slug.get(slug)
-    return str(target.fm.get("status", "active")) if target else "missing"
+    if target is None:
+        return "missing"
+    if target.archived:
+        return "archived"
+    return str(target.fm.get("status") or "active")
 
 
 def cmd_ls(ws: Workspace, args) -> None:
@@ -1203,10 +1207,13 @@ def cmd_status(ws: Workspace, args) -> None:
         except ProjError:
             projects = ws.all_projects()
     rows = [_row(p, ws.zellij) for p in projects]
+    by_slug = {p.slug: p for p in ws.all_projects(archived=True)}
     if args.json:
+        for r in rows:
+            r["parent_status"] = _related_state(by_slug, r["parent"]) if r["parent"] else None
+            r["related_status"] = {s: _related_state(by_slug, s) for s in r["related"]}
         print(json.dumps(rows if len(rows) != 1 else rows[0], indent=2))
         return
-    by_slug = {p.slug: p for p in ws.all_projects(archived=True)}
     for r in rows:
         print(f"{r['slug']} ({r['status']}): {r['title']}\n  {r['path']}")
         if r["parent"]:

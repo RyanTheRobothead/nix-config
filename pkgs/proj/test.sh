@@ -412,14 +412,59 @@ import json, sys
 d = json.load(sys.stdin)
 assert d["parent"] == "org-parent" and d["tags"] == ["madsci"], d
 ' || fail "status --json relationship fields"
+proj status org-child --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["parent_status"] == "active" and d["related_status"] == {"org-sibling": "active"}, d
+' || fail "status --json relationship state annotations"
+proj status org-parent --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["related_status"] == {"org-missing": "missing"}, d
+' || fail "status --json missing related_status"
+proj ls --parent org-parent --json | python3 -c '
+import json, sys
+rows = json.load(sys.stdin)
+assert sorted(r["slug"] for r in rows) == ["org-child", "org-sibling"], rows
+' || fail "ls --parent --json"
+proj ls --tag madsci --json | python3 -c '
+import json, sys
+rows = json.load(sys.stdin)
+assert [r["slug"] for r in rows] == ["org-child"], rows
+' || fail "ls --tag --json"
+
+assert_rels() { # project whose expected links are org-parent / [org-sibling] / [madsci]
+  proj status "$1" --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["parent"] == "org-parent" and d["related"] == ["org-sibling"] and d["tags"] == ["madsci"], d
+' || fail "relationships lost on $1"
+}
 proj add-repo app -p org-child >/dev/null
-grep -q 'parent: org-parent' "$PROJ_HOME/org-child/README.md" || fail "add-repo lost parent"
-grep -q 'related: \[org-sibling\]' "$PROJ_HOME/org-child/README.md" || fail "add-repo lost related"
+assert_rels org-child
+proj mv org-child org-moved >/dev/null
+assert_rels org-moved
+proj archive org-moved >/dev/null
+assert_rels org-moved
+proj unarchive org-moved >/dev/null
+assert_rels org-moved
+
 proj archive org-parent >/dev/null
-says 'parent: org-parent (archived)' proj status org-child || fail "status archived parent"
+says 'parent: org-parent (archived)' proj status org-moved || fail "status archived parent"
+proj status org-moved --json | python3 -c '
+import json, sys
+assert json.load(sys.stdin)["parent_status"] == "archived"
+' || fail "json archived parent_status"
 proj unarchive org-parent >/dev/null
-says 'parent: org-parent (active)' proj status org-child || fail "unarchive did not restore parent state"
-ok "parent/related/tags filters, JSON and status output survive add-repo, archive and unarchive"
+says 'parent: org-parent (active)' proj status org-moved || fail "unarchive did not restore parent state"
+
+feature org-done
+sed -i 's/^tags: \[\]/tags: [madsci]/; s/^links: \[\]/related: [org-sibling]\nparent: org-parent/' "$PROJ_HOME/org-done/README.md"
+merge_into org-done develop
+proj done app -p org-done >/dev/null
+assert_rels org-done
+[ ! -e "$PROJ_HOME/org-done/repos/app" ] || fail "done left org-done worktree"
+ok "parent/related/tags and JSON annotations survive add, mv, archive, unarchive and done"
 
 # proj never pushes the projects repo (a timer does); check reports what is unpushed.
 git init -q --bare "$T/remote/projects.git"
