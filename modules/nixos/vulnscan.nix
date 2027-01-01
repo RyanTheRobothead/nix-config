@@ -4,7 +4,9 @@
 # with each container's exposure from security/exposure.nix. Aegis's images are
 # also saved into a spool for the scanners. Refreshed daily and whenever a
 # container starts on Aegis. Cerberus is read over SSH with a key that can do
-# nothing but run the inventory command.
+# nothing but run the inventory command. On Aegis, where tests and agents start
+# containers of their own, one that isn't a service is left out for its first
+# day: see vulnscan-inventory.sh.
 #
 # Scan: Syft SBOMs each new digest (Aegis's from the spool, Cerberus's from
 # its registry) and sbomnix the system when it changes; Grype rescans every
@@ -28,19 +30,33 @@
 }:
 let
   # Every running container and its image's registry digests, as JSON arrays,
-  # never the container's environment. Cerberus's authorized_keys forces this
-  # same string, so it holds no double quotes (Go raw strings use backticks).
-  inventoryCommand = lib.concatStringsSep "; " [
-    (
-      "docker ps -q --no-trunc | xargs -r docker inspect --format "
-      + "'[{{json .Name}},{{json .Config.Image}},{{json .Image}},{{json .HostConfig.NetworkMode}},"
-      + "{{json .NetworkSettings.Ports}},{{json (index .Config.Labels `com.docker.compose.service`)}}]'"
-    )
-    (
-      "docker ps -q --no-trunc | xargs -r docker inspect --format '{{.Image}}' | sort -u"
-      + " | xargs -r docker image inspect --format '[{{json .Id}},{{json .RepoDigests}}]'"
-    )
-  ];
+  # never the container's environment. extraFields go at the end of each
+  # container's array.
+  inventoryCommandWith =
+    extraFields:
+    lib.concatStringsSep "; " [
+      (
+        "docker ps -q --no-trunc | xargs -r docker inspect --format "
+        + "'[{{json .Name}},{{json .Config.Image}},{{json .Image}},{{json .HostConfig.NetworkMode}},"
+        + "{{json .NetworkSettings.Ports}},{{json (index .Config.Labels `com.docker.compose.service`)}}"
+        + "${extraFields}]'"
+      )
+      (
+        "docker ps -q --no-trunc | xargs -r docker inspect --format '{{.Image}}' | sort -u"
+        + " | xargs -r docker image inspect --format '[{{json .Id}},{{json .RepoDigests}}]'"
+      )
+    ];
+
+  # Cerberus's authorized_keys forces this same string, so changing it means
+  # changing that file too, and it holds no double quotes (Go raw strings use
+  # backticks)
+  inventoryCommand = inventoryCommandWith "";
+
+  # Aegis's also says when each container was created and which compose project
+  # it belongs to, to tell its services from test containers
+  localInventoryCommand = inventoryCommandWith (
+    ",{{json .Created}},{{json (index .Config.Labels `com.docker.compose.project.working_dir`)}}"
+  );
 
   inventory = pkgs.writeShellApplication {
     name = "vulnscan-inventory";
@@ -55,10 +71,17 @@ let
     text = ''
       # The backticks are Go template raw strings, not command substitution
       # shellcheck disable=SC2016
-      INVENTORY_CMD=${lib.escapeShellArg inventoryCommand}
+      INVENTORY_CMD=${lib.escapeShellArg localInventoryCommand}
+      # Where Aegis's compose stack runs from. Change it if the stack moves, or
+      # its containers go unscanned for a day each time they are recreated
+      VULNSCAN_STACK_DEFAULT=/home/luckierdodge/repos/dockerfiles
+      # Containers NixOS runs
+      VULNSCAN_DECLARED_DEFAULT=${lib.escapeShellArg (builtins.toJSON declaredContainers)}
     ''
     + builtins.readFile ./vulnscan-inventory.sh;
   };
+
+  declaredContainers = builtins.attrNames config.virtualisation.oci-containers.containers;
 
   scanner = config.local.vulnscan.scanner;
 
@@ -111,6 +134,13 @@ in
       assertion = !lib.hasInfix "\"" inventoryCommand;
       message = "vulnscan: the inventory command must not contain double quotes; it is embedded in authorized_keys";
     }
+  ];
+
+  system.checks = [
+    (pkgs.runCommand "vulnscan-inventory-test" { nativeBuildInputs = [ pkgs.jq ]; } ''
+      bash ${./vulnscan-inventory-test.sh} ${./vulnscan-inventory.sh}
+      touch $out
+    '')
   ];
 
   environment.systemPackages = [ inventory ];

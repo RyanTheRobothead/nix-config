@@ -9,6 +9,13 @@
 # each new image with `docker save` into the spool, keyed by that digest, so the
 # scanners read image files without the Docker socket or a registry pull.
 #
+# Tests and agents start containers on this host too, often under a new name
+# each time, and each would bring its image's old findings back as new alerts.
+# So a container here is only included if it is a service (of the compose
+# stack, declared by NixOS, or listed as public in exposure.json) or was
+# created at least a day ago, which catches one started by hand and forgotten.
+# A remote host's are all included.
+#
 # INVENTORY_CMD and the defaults (VULNSCAN_*_DEFAULT) are injected above this
 # file by the NixOS module. Every default can be overridden by an env var.
 
@@ -16,12 +23,20 @@
 : "${VULNSCAN_SPOOL_DEFAULT:=/var/cache/vulnscan/images}"
 : "${VULNSCAN_EXPOSURE_DEFAULT:=/etc/vulnscan/exposure.json}"
 : "${VULNSCAN_GROUP_DEFAULT:=vulnscan}"
+: "${VULNSCAN_STACK_DEFAULT:=/home/luckierdodge/repos/dockerfiles}"
+: "${VULNSCAN_DECLARED_DEFAULT:=[]}"
+: "${VULNSCAN_MIN_AGE_DEFAULT:=86400}"
 
 STATE="${VULNSCAN_STATE:-$VULNSCAN_STATE_DEFAULT}"
 SPOOL="${VULNSCAN_SPOOL:-$VULNSCAN_SPOOL_DEFAULT}"
 EXPOSURE="${VULNSCAN_EXPOSURE:-$VULNSCAN_EXPOSURE_DEFAULT}"
 GROUP="${VULNSCAN_GROUP:-$VULNSCAN_GROUP_DEFAULT}"
 SSH_KEY="${VULNSCAN_SSH_KEY:-}"
+# The compose stack's directory, NixOS's containers as a JSON array of names,
+# and the age in seconds from which any container is included
+STACK="${VULNSCAN_STACK:-$VULNSCAN_STACK_DEFAULT}"
+DECLARED="${VULNSCAN_DECLARED:-$VULNSCAN_DECLARED_DEFAULT}"
+MIN_AGE="${VULNSCAN_MIN_AGE:-$VULNSCAN_MIN_AGE_DEFAULT}"
 
 if [ $# -lt 1 ] || [ $# -gt 2 ]; then
   echo "usage: vulnscan-inventory <host> [<ssh-dest>]" >&2
@@ -42,7 +57,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # One JSON array per line: [name, image, imageId, networkMode, ports, service]
-# for each container, then [imageId, repoDigests] for each image in use
+# for each container, then [imageId, repoDigests] for each image in use. This
+# host's containers also have [..., created, composeWorkingDir]
 if [ -n "$DEST" ]; then
   # The remote side's authorized_keys forces INVENTORY_CMD; nothing else runs
   ssh_opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes)
@@ -53,7 +69,32 @@ else
   "$BASH" -c "$INVENTORY_CMD" >"$tmp/raw"
 fi
 
-jq -s --arg host "$HOST" --slurpfile exposure "$EXPOSURE" '
+jq -s --arg host "$HOST" --slurpfile exposure "$EXPOSURE" \
+  --arg stack "$STACK" --argjson declared "$DECLARED" --argjson minAge "$MIN_AGE" '
+  # Docker writes fractions of a second, which fromdateiso8601 rejects. An age
+  # that cannot be read counts as old: when in doubt, scan
+  def old:
+    (try (sub("\\.[0-9]+"; "") | fromdateiso8601) catch 0) <= now - $minAge;
+
+  (($exposure[0][$host].public // []) + $declared) as $services
+  | map(select(length == 8)
+      | . as [$name0, $_image, $_id, $_net, $_ports, $_service, $created, $dir]
+      | ($name0 | ltrimstr("/")) as $name
+      | select(
+          (($services | index($name)) != null
+            or (($dir // "") + "/" | startswith($stack + "/"))
+            or ($created | old))
+          | not)
+      | $name0) as $leftOut
+  | {
+      rows: map(select(length == 2 or (.[0] as $n | $leftOut | index($n)) == null)),
+      leftOut: ($leftOut | map(ltrimstr("/")) | sort)
+    }
+' "$tmp/raw" >"$tmp/rows.json"
+
+jq -r '.leftOut[] | "left out \(.): not a service, and too new"' "$tmp/rows.json"
+
+jq --arg host "$HOST" --slurpfile exposure "$EXPOSURE" '
   # Repository part of an image reference: no tag or digest, Docker Hub
   # spelled the short way, so "docker.io/library/postgres:16" is "postgres"
   def repo:
@@ -61,9 +102,10 @@ jq -s --arg host "$HOST" --slurpfile exposure "$EXPOSURE" '
     | sub("^docker\\.io/"; "") | sub("^library/"; "");
 
   ($exposure[0][$host] // {internetFacing: false, public: []}) as $e
+  | .rows
   | (map(select(length == 2) | {key: .[0], value: (.[1] // [])}) | from_entries)
     as $digests
-  | [ .[] | select(length == 6)
+  | [ .[] | select(length >= 6)
       | . as [$name0, $image, $id, $net, $ports, $service]
       | ($name0 | ltrimstr("/")) as $name
       | ($digests[$id] // []) as $rd
@@ -94,7 +136,7 @@ jq -s --arg host "$HOST" --slurpfile exposure "$EXPOSURE" '
         }
     ]
   | {host: $host, generated: (now | todate), containers: sort_by(.name)}
-' "$tmp/raw" >"$tmp/inventory.json"
+' "$tmp/rows.json" >"$tmp/inventory.json"
 
 jq -r '.containers[] | select(.unlistedPublic) | .name' "$tmp/inventory.json" |
   while read -r name; do
