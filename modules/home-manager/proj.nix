@@ -59,11 +59,11 @@ let
       and `tags: [...]` link projects. Refer to projects by slug in prose (relative paths break
       on archive). Agents auto-read README via `CLAUDE.md` (`@README.md`).
     - `specs/<topic>.md` (or `.html`) holds one self-contained spec per change or batch: goal,
-      approach, out of scope, done-when (batches also hold PR list, runbook, recorded head SHAs
-      and run state). HTML specs: inline CSS/JS, no external fetches, all sections real text in
-      source. Or keep normative prose in `.md` and link `specs/<topic>-mockup.html`.
+      approach, assumptions, out of scope, done-when (batches also hold PR list, runbook,
+      recorded head SHAs and run state). HTML specs: inline CSS/JS, no external fetches, all
+      sections real text in source. Or keep normative prose in `.md` and link `specs/<topic>-mockup.html`.
     - `notes/YYYY-MM-DD-<topic>.md` holds longer durable findings/decisions. Create `specs/`
-      and `notes/` lazily. `scratch/` is for throwaway scripts, logs and review snapshots, never
+      and `notes/` lazily. `scratch/` is for throwaway scripts and logs, never
       canonical specs/notes; `scratch/private/` and `.env` stay uncommitted.
 
     - Never edit files, commit or switch branches in a main checkout under ${cfg.reposDir}:
@@ -136,34 +136,40 @@ let
     `references/html-specs.md` before writing any HTML spec or `.html` mockup. Even if not loaded,
     these invariants always hold:
     1. Define: explore and agree on the change; write a self-contained spec in
-       `specs/<change-topic>.md` (or `.html`) with goal, approach, out of scope and done-when,
-       link it in a 1-2 line README Note and commit it to ${cfg.projectsDir}. Then wait for
-       the user to say to implement it.
+       `specs/<change-topic>.md` (or `.html`) with goal, approach, assumptions, out of scope and
+       done-when, link it in a 1-2 line README Note and commit it to ${cfg.projectsDir}. Start
+       with the smallest change that is useful by itself. Get the spec reviewed until clean
+       (below), then send it to the user and wait for them to say to implement it.
     2. Implement: only the user's go-ahead lets you commit to this change's branch, push it and
        open/update its PR. It is not permission to push any other branch (above all the default
        branch), to force-push other than `--force-with-lease` to this branch, to push to other
        repos, or to merge. One worktree/branch per change. Build and test, open a PR against the
        default branch, and get a fresh subagent to review the spec file and diff only (no PR
        description, old review comments or your conclusions; README Notes are background only;
-       reviewer must not edit, commit, push or post). Fix findings that hold up (at most two
-       rounds, re-review only after substantial fixes), post one review-summary PR comment,
-       and get green CI (report unrelated failures). Hand back PR link, review outcome, CI and
-       unverified items. Do not merge.
+       reviewer must not edit, commit, push or post). Get green CI (report unrelated failures),
+       review until clean, post one review-summary PR comment, and check CI again on the final
+       commit. Hand back PR link, review outcome, CI and unverified items. Do not merge.
     3. Feedback: user requests return to phase 2 on the same branch and PR; update the spec file
        first if it changes. The next review covers the whole diff against the spec. Questions
        get answers, not commits.
     4. Merge: only when the user explicitly tells you to merge this PR (approval or "looks
-       good" is not that) and CI is green on the final commit: merge with a merge commit
-       (`gh pr merge <n> --merge`, without `--delete-branch`), then `proj done <worktree>`
-       (if it refuses, report why rather than working around it), and add a 1-line Notes link.
+       good" is not that) and CI is green on the final commit and a clean review, or the user's
+       acceptance, covers it: merge with a merge commit (`gh pr merge <n> --merge`, without
+       `--delete-branch`), then `proj done <worktree>` (if it refuses, report why rather than
+       working around it), and add a 1-line Notes link.
+
+    Review until clean: fix a review's blocking findings (critical, must fix, should fix; if you
+    think one is wrong, see the skill) and have a fresh subagent review again, until one returns
+    none. Stop and ask the user after five reviews, if they trend the wrong way, or if you or the
+    reviewer think that going on needs a human. Details: `proj-workflow` skill, Review policy.
 
     ## Batches
 
     A batch takes several PRs plus manual steps (deploys, checks, soak periods) via one runbook.
     Full template and per-merge checklist: `proj-workflow` skill. Core rules:
     - Define/implement up front: one batch spec in `specs/` lists every PR and a numbered runbook
-      (owner, check, rollback, auto-effects of merging, agreed deploy/sudo steps). Write and
-      review every PR up front as a draft (never auto-merge) and record head SHAs in the spec.
+      (owner, check, rollback, auto-effects of merging, agreed deploy/sudo steps). Write every PR
+      up front as a draft (never auto-merge), review until clean, and record head SHAs in the spec.
       Stack only code dependencies (`--base origin/<parent>`, PR base `<parent-branch>`; CI
       "pending retarget" while stacked -> run its builds/tests locally).
     - Authority: only when the user explicitly tells you to run (or continue) this batch's
@@ -172,8 +178,9 @@ let
       is not agreement for deploys or sudo), and on a failed check merge named reverts. Nothing
       else: no unlisted PRs, other deploys or sudo. At user steps, tell the user, wait for done,
       then confirm the check. Before each merge verify earlier checks passed, no auto-merge,
-      default-branch base, recorded head SHA and green CI on that commit, then
-      `gh pr ready <n>` and `gh pr merge <n> --merge --match-head-commit <sha>`.
+      default-branch base, recorded head SHA, covered by a clean review or the user's
+      acceptance, and green CI on that commit, then `gh pr ready <n>` and
+      `gh pr merge <n> --merge --match-head-commit <sha>`.
     - Stop at the first failed check (or rollback, user-requested change or session end), record
       progress and where it stopped in the batch spec file, and report what is live. Only the
       user's word in a session continues the run. Revert only what the rollback names; if a
@@ -195,6 +202,85 @@ let
     never merge without the user's explicit word for that PR or batch runbook, scoped commits
     to `${cfg.projectsDir}`, never `--force` destructive commands) apply even beyond this text.
 
+    ## Review policy
+
+    Every spec is reviewed before you ask the user for the go-ahead, and every PR or batch
+    before you hand it back.
+
+    **Severity**, given by the reviewer to each finding. The first three are *blocking*:
+    - *critical*: could hurt people or equipment, lose data, or open a security hole.
+    - *must fix*: doesn't achieve the goal, or breaks something that works.
+    - *should fix*: a real problem that is worth another round.
+    - *minor*: anything else, such as preferences.
+
+    **Each review** is by a fresh general-purpose subagent, not the advisor and not a continued
+    one.
+    - Give it a fixed copy, never a worktree that is being edited, in a temporary directory
+      outside the project: a copy of the spec, or the diff as a file and the code from
+      `git archive <sha> | tar -x -C <new empty directory>`.
+    - It must not see earlier reviews or your conclusions: remove the `Reviews` lines from its
+      copy of the spec.
+    - Put the severities above in its prompt, and ask for: a severity for each finding, a
+      verdict (clean or not), whether it is pointless or risky to go on without a human, and
+      other questions for the user.
+    - Tell it not to edit, commit, push or post anything.
+    - If you can't start a subagent, say so and ask the user: your own review doesn't count.
+    - The size of the review follows the size of the change: a typo needs a glance, not a study.
+
+    **Clean** means that a review of the current version returned no blocking findings. Get CI
+    green before a review where you can. These don't reopen a clean review:
+    - small fixes of its minor findings that change nothing else; list them in the handoff
+    - status, review record, PR numbers and links, head SHAs and run log
+    - the user's decision to leave a finding, written in the spec; if that was the last blocking
+      one, the review counts as clean
+    - formatting
+    - a merge or rebase without conflicts that leaves the change's own diff as it was, with CI
+      as required below
+
+    Anything else does, such as a CI fix that changes behaviour or a conflict that you resolved.
+
+    **CI.** When you hand back, CI on the final commit must be green, apart from failures that
+    your change didn't cause: report those. Where no CI runs (a stacked PR, a repo without CI),
+    builds and tests must pass locally; say so. Merging stays as strict as section 4 and
+    "Running a batch runbook" say.
+
+    **If you think that a blocking finding is wrong**, you can't overrule it. Put what the
+    reviewer missed where it belongs (the spec, a comment in the code, a test), and have it
+    reviewed again. If a second reviewer raises it too, ask the user. If it is right but you
+    don't want to fix it, ask the user as well. If the user decides to leave a finding, write
+    that decision in the spec (Approach or Out of scope): it no longer counts as blocking. If
+    the user accepts a version that isn't clean, that takes the place of the clean review:
+    record it in the `Reviews` line.
+
+    **Stop and ask the user** when any of these is true:
+    - Five reviews, and the fifth isn't clean. Also if a sixth would be needed because something
+      changed after a clean fifth.
+    - The wrong direction: compare each review with the one before, first by the number of
+      critical findings, if equal by must fix, and if equal by should fix. Stop after two
+      comparisons in a row without improvement (must fix 3, 2, 2, 2 or 1, 2, 3, but not 3, 2, 2
+      or 1, 3, 1). A clean review is never a step in the wrong direction. Stop too if for the
+      second time a critical or must fix finding was caused by the fixes for the review before.
+    - The reviewer or you think that going on without a human is pointless or risky, for example
+      because the goal is unclear, the approach looks wrong, or the change has outgrown its
+      spec. Other questions for the user don't stop the reviews: list them in the handoff.
+
+    Then stop fixing. Report the number of findings of each review by severity, what you think
+    the cause is, and the options, such as another approach or a smaller change. If the user
+    says to go on, a new count starts, and the comparisons with it.
+
+    **Counting.** A spec and its PR have separate counts. A change that the user asks for starts
+    a new one. The PRs of a batch are reviewed together, each at its recorded head commit, and
+    share one count; the batch spec is reviewed before that, with its own. Reverts named in a
+    batch's rollback need no review of their own.
+
+    **If you find while implementing that the goal, the scope or a key decision in the approach
+    has to change**, stop (details such as file names are small corrections). Update the spec,
+    have it reviewed (a new count), and wait for the user's go-ahead again. If the user asked
+    for the change, that is the go-ahead: update the spec and continue. The next review of the
+    PR covers that, and small corrections to the spec too. Before the go-ahead, a change to the
+    spec that the user asks for is reviewed like any other, and then you ask again. If they said
+    to go ahead with it, update the spec and implement it.
+
     ## 1. Define: write the spec file
 
     Path: `<project>/specs/<change-topic>.md` where `<change-topic>` is a short slug matching
@@ -210,13 +296,18 @@ let
     ```markdown
     # <Title>
 
-    Status: Draft (awaiting user go-ahead to implement)
+    Status: Draft (in review)
+
+    Reviews, spec: none yet
 
     ## Goal
     What user problem this solves and why now (2-5 lines).
 
     ## Approach
     Design and implementation plan, naming files/modules and key decisions.
+
+    ## Assumptions
+    What is taken for granted, and how each is checked.
 
     ## Out of scope
     Explicit non-goals and adjacent work left out.
@@ -229,9 +320,23 @@ let
       must be true without reading old README history. Put ground rules or context briefly in
       Approach; link long background in `notes/` rather than pasting huge dumps.
     - Add a 1-2 line README `## Notes` entry linking the spec, commit both scoped to those paths
-      to `${cfg.projectsDir}` (never `git add -A`), and present the summary to the user. Then
-      stop and wait for the user's go-ahead to implement. Update the Status line in the spec on
-      go-ahead. For a pure question or discussion, answer it; don't write a spec.
+      to `${cfg.projectsDir}` (never `git add -A`), review it until clean (below), and then
+      present the summary to the user. Then stop and wait for the user's go-ahead to implement.
+      Update the Status line in the spec on go-ahead. For a pure question or discussion, answer it; don't write a spec.
+    - **Status and review record.** Status goes from `Draft (in review)` to `Reviewed, awaiting
+      user go-ahead to implement`. Below it, one line per count, with the commit for PRs:
+      `Reviews, spec: 1: 2 must fix, 1 should fix; 2: clean` and
+      `Reviews, PR #12: 1 (abc1234): 1 should fix; 2 (def5678): clean`. For a batch, the head of
+      each PR. If the user accepts a version that isn't clean: `5 (abc1234): 1 should fix;
+      accepted by the user YYYY-MM-DD`.
+
+    ### Review the spec
+
+    Give the reviewer the spec, and fixed copies of the repos it touches. Ask: does it solve the
+    problem, or a symptom? Is there a simpler way? Which assumptions are unchecked, which cases
+    are missing? Can each item of "Done when" be checked? Can a person review it as one PR, or
+    what should come first? While you are still working a spec out with the user, answer without
+    a review. Before you ask for the go-ahead, review it until clean (Review policy).
 
     ### Batch spec extras
 
@@ -262,24 +367,24 @@ let
       non-batch change; batches open drafts against parent branch when stacked). Fill the PR
       body with what and why, test evidence, and spec reference (if the repo/spec is public,
       don't link private project paths or paste private briefs — describe neutrally).
+    - Wait for CI and fix failures caused by your change. If a failure is not caused by your
+      change, report it rather than retrying blindly. If the repo has no CI, run its tests
+      yourself and say so in the handoff.
     - **Independent review**: start a fresh subagent (a general-purpose agent type, not the advisor and not
       a continued context of yours). Give it:
-      - the spec file path (or paste the full spec text) and the diff: `gh pr diff <n>` output
-        or a commit range to read in the worktree path;
+      - a copy of the spec without its `Reviews` lines, the diff as a file (`gh pr diff <n>`),
+        and a fixed copy of the code at that commit (Review policy);
       - explicitly NOT the PR description, earlier review comments, your reasoning or your
         conclusions, and tell it the project README's Notes are background, not conclusions
         to confirm;
       - instructions to inspect surrounding code for context, report findings most severe
-        first with file:line and concrete failure modes (or say none found), and NOT to edit,
-        commit, push or post anything.
-    - Evaluate findings: fix those that hold up on the branch and push. For any you set aside,
-      record why. Review again only after substantial fixes, at most two rounds total. In round
-      2 give the new reviewer the spec and updated diff with the same independence rules.
-    - Post ONE PR comment recording the review: summarize findings and what was done for each
+        first with file:line, concrete failure modes and a severity (or say none found), to end
+        with a verdict, clean or not, and NOT to edit, commit, push or post anything.
+    - Fix the blocking findings and review again until clean (Review policy). Minor findings may
+      be set aside, with the reason.
+    - Post ONE PR comment recording all reviews: summarize findings and what was done for each
       (commit SHA of fixes) and the reason for any set aside.
-    - Wait for CI and fix failures caused by your change. If a failure is not caused by your
-      change, report it rather than retrying blindly. If the repo has no CI, run its tests
-      yourself and say so in the handoff.
+    - Check CI again on the final commit (Review policy).
     - Hand back: PR link, review outcome, CI status, and anything you could not verify. Do not merge.
 
     ### Stacks and batches in Implement
@@ -297,21 +402,25 @@ let
     - Batch PRs are opened as DRAFTS (`gh pr create --draft`) and never set auto-merge.
     - Batch review: one independent review of the whole batch given the batch spec (with its
       runbook) and every PR's diff. Ask it to check step order, interactions between PRs,
-      manual-step checks and rollback completeness as well as code. At most two rounds. Post
-      one comment on EACH PR recording batch findings and that PR's specific findings.
+      manual-step checks and rollback completeness as well as code. Review until clean (Review
+      policy). Post one comment on EACH PR recording batch findings and that PR's specific
+      findings.
 
     ## 3. Feedback
 
     A change the user asks for returns to phase 2 on the same branch and PR. Update the spec
-    file first if behavior/scope changes (and commit it to `${cfg.projectsDir}`). Subsequent
-    review after substantial changes covers the whole diff against the spec, not only new
-    commits. Questions get answers, not commits.
+    file first if behavior/scope changes (and commit it to `${cfg.projectsDir}`). The
+    next reviews cover the whole diff against the spec, not only new commits, with a new count.
+    Questions get answers, not commits.
 
     ## 4. Merge (single PR, on explicit instruction only)
 
     Only when the user explicitly tells you to merge this PR:
     1. Confirm CI is green on the final head commit (`gh pr view <n> --json headRefOid,statusCheckRollup`
-       and `gh pr checks <n>`); if not green, report it and don't merge.
+       and `gh pr checks <n>`); if not green, report it and don't merge. Also confirm that the last
+       clean review covers that commit, apart from what doesn't reopen it, or that the user
+       accepted it. If neither, tell the user what is open or unreviewed, and merge only if they
+       then say so. That also goes for PRs from before this policy.
     2. `gh pr merge <n> --merge` (a merge commit, WITHOUT `--delete-branch` — `proj done` handles
        branch and worktree cleanup after checking merge state).
     3. `proj done <name>` where `<name>` is the worktree's directory name under `repos/` (run
@@ -347,7 +456,9 @@ let
          is stale even if reported green: rerun it without a new commit via
          `gh pr close <n> && gh pr reopen <n>` and wait for CI.
       3. Confirm CI is green on the exact recorded commit: every check completed and passed. No
-         checks, or a pending/queued check, is NOT green.
+         checks, or a pending/queued check, is NOT green. Also confirm that a clean review or
+         the user's acceptance covers that commit (section 4); check this for all PRs of the
+         batch before the first merge as well.
       4. `gh pr ready <n>` (clears draft), then `gh pr merge <n> --merge --match-head-commit <sha>`.
       5. For any listed child PR stacked on this one: retarget it now with
          `gh pr edit <child> --base <default-branch>` and confirm `baseRefName` with
@@ -400,9 +511,9 @@ let
       external scripts, stylesheets, fonts, CDNs or call external APIs: it must work offline
       over `file://` and never leak private plans to third-party servers.
     - Readable by text-only agents and reviewers: a reviewer subagent or terminal agent reads
-      the file as TEXT, without executing JS. So every required section (Goal, Approach, Out
-      of scope, Done when, plus batch PR table/runbook) must exist as literal text in
-      headings (`<h1>`/`<h2>`), `<p>`, `<ul>`/`<ol>`/`<li>` and `<table>` in the HTML source —
+      the file as TEXT, without executing JS. So every required section (Goal, Approach,
+      Assumptions, Out of scope, Done when, plus batch PR table/runbook) must exist as literal
+      text in headings (`<h1>`/`<h2>`), `<p>`, `<ul>`/`<ol>`/`<li>` and `<table>` in the HTML source —
       never painted only onto `<canvas>` or inserted solely by JS at runtime. Interactive
       widgets enhance that static text; they do not replace it.
     - Clean diffs: write indented, human-formatted HTML (2-space indent, one element per line
@@ -411,8 +522,9 @@ let
     - Keep it modest: aim for a focused document, avoid megabytes of base64 screenshots. Large
       diagrams/screenshots belong in `specs/` alongside and referenced with relative paths,
       or generated in `scratch/` if purely exploratory.
-    - Put a `Status:` line near the top (e.g. `Draft (awaiting go-ahead)` / `Approved YYYY-MM-DD`)
-      and update it like a Markdown spec. In README Notes link it with `[spec](specs/topic.html)`
+    - Put a `Status:` line near the top (e.g. `Draft (in review)` / `Reviewed, awaiting user
+      go-ahead to implement` / `Approved YYYY-MM-DD`), with the `Reviews` lines below it, and
+      update them like a Markdown spec. In README Notes link it with `[spec](specs/topic.html)`
       and note `(interactive HTML)` so readers know to open it in a browser for full value.
 
     ## Minimal clean skeleton
@@ -432,7 +544,8 @@ let
     </head>
     <body>
       <h1>Safe resume</h1>
-      <p><strong>Status:</strong> Draft (awaiting go-ahead)</p>
+      <p><strong>Status:</strong> Draft (in review)</p>
+      <p><strong>Reviews, spec:</strong> none yet</p>
 
       <h2>Goal</h2>
       <p>Plain-text goal statement here.</p>
@@ -443,6 +556,9 @@ let
         <button type="button" id="next-state">Advance state</button>
         <p id="state-label">State: idle</p>
       </div>
+
+      <h2>Assumptions</h2>
+      <ul><li>What is taken for granted, and how it is checked.</li></ul>
 
       <h2>Out of scope</h2>
       <ul><li>Non-goal one.</li></ul>
