@@ -251,8 +251,9 @@ pt [worktree]                           # zsh, in zellij: new tab in a worktree 
 
 The agent instructions also carry the change workflow (`programs.proj.agentInstructions.workflow`):
 define and write a spec in `specs/<topic>.md` (or `.html`), then implement through to a PR with
-an independent subagent review recorded as a PR comment and green CI, and merge (merge commit)
-only on the user's word, finishing with `proj done`. A change that takes several PRs and manual
+green CI, and merge (merge commit) only on the user's word, finishing with `proj done`.
+Independent subagents review specs (before the user sees them) and PRs (recorded in a PR comment)
+until a review is clean, at most five times. A change that takes several PRs and manual
 steps can run as a batch: every PR written and reviewed up front as a draft, then one runbook in
 the batch spec whose go authorizes exactly its listed merges, at their recorded head commits, in
 order. Global instructions carry the invariants; `proj-workflow` holds detailed templates and
@@ -276,7 +277,8 @@ first on PATH; add a case there when changing behaviour.
 `home-manager/dotfiles/opencode/agents/` holds global OpenCode agents, each linked into
 `~/.config/opencode/agents/` by a line in `home-manager/home.nix`. `advisor` is a read-only
 subagent on a stronger model, for reviewing a plan before it is implemented or for advice on a hard
-decision. Ask for it by name, e.g. "have the advisor review the spec in README.md".
+decision. Ask for it by name, e.g. "have the advisor review the spec in README.md". That is
+extra: it doesn't count as one of the independent reviews above.
 
 ## Foundry dev instances (foundry-dev)
 
