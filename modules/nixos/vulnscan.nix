@@ -1,6 +1,7 @@
 # Vulnerability scanning, Phase 6 Stage A.
 #
-# Inventory: which image every running container uses, on Aegis and Cerberus,
+# Inventory: which image every running container uses, on Aegis (but for the
+# test containers below) and Cerberus,
 # with each container's exposure from security/exposure.nix. Aegis's images are
 # also saved into a spool for the scanners. Refreshed daily and whenever a
 # container starts on Aegis. Cerberus is read over SSH with a key that can do

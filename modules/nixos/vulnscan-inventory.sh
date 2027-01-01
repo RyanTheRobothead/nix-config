@@ -3,7 +3,8 @@
 #   vulnscan-inventory <host>              this host, via the Docker socket
 #   vulnscan-inventory <host> <ssh-dest>   a remote host, over SSH
 #
-# Writes <state>/inventory/<host>.json: every running container with its image,
+# Writes <state>/inventory/<host>.json: every running container (but for those
+# left out, below) with its image,
 # the registry digest it was pinned by, its published ports and its exposure
 # (public, tailnet or local, from exposure.json). For this host it also saves
 # each new image with `docker save` into the spool, keyed by that digest, so the
