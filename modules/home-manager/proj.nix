@@ -144,11 +144,11 @@ let
        open/update its PR. It is not permission to push any other branch (above all the default
        branch), to force-push other than `--force-with-lease` to this branch, to push to other
        repos, or to merge. One worktree/branch per change. Build and test, open a PR against the
-       default branch, and get a fresh subagent to review the spec file and diff only (no PR
-       description, old review comments or your conclusions; README Notes are background only;
-       reviewer must not edit, commit, push or post). Get green CI (report unrelated failures),
-       review until clean, post one review-summary PR comment, and check CI again on the final
-       commit. Hand back PR link, review outcome, CI and unverified items. Do not merge.
+       default branch, get green CI (report unrelated failures), and have fresh subagents review
+       the spec file and diff only (no PR description, old review comments or your conclusions;
+       README Notes are background only; reviewers must not edit, commit, push or post) until
+       clean. Post one review-summary PR comment, and check CI again on the final commit. Hand
+       back PR link, review outcome, CI and unverified items. Do not merge.
     3. Feedback: user requests return to phase 2 on the same branch and PR; update the spec file
        first if it changes. The next review covers the whole diff against the spec. Questions
        get answers, not commits.
@@ -169,7 +169,8 @@ let
     Full template and per-merge checklist: `proj-workflow` skill. Core rules:
     - Define/implement up front: one batch spec in `specs/` lists every PR and a numbered runbook
       (owner, check, rollback, auto-effects of merging, agreed deploy/sudo steps). Write every PR
-      up front as a draft (never auto-merge), review until clean, and record head SHAs in the spec.
+      up front as a draft (never auto-merge), record head SHAs in the spec, and review until clean
+      (update the SHAs after fixes).
       Stack only code dependencies (`--base origin/<parent>`, PR base `<parent-branch>`; CI
       "pending retarget" while stacked -> run its builds/tests locally).
     - Authority: only when the user explicitly tells you to run (or continue) this batch's
@@ -216,7 +217,8 @@ let
     **Each review** is by a fresh general-purpose subagent, not the advisor and not a continued
     one.
     - Give it a fixed copy, never a worktree that is being edited, in a temporary directory
-      outside the project: a copy of the spec, or the diff as a file and the code from
+      outside the project. For a spec: a copy of it and of the repos it touches. For a PR: a copy
+      of the spec, the diff as a file, and the code. Copy code with
       `git archive <sha> | tar -x -C <new empty directory>`.
     - It must not see earlier reviews or your conclusions: remove the `Reviews` lines from its
       copy of the spec.
@@ -379,7 +381,8 @@ let
         to confirm;
       - instructions to inspect surrounding code for context, report findings most severe
         first with file:line, concrete failure modes and a severity (or say none found), to end
-        with a verdict, clean or not, and NOT to edit, commit, push or post anything.
+        with a verdict, clean or not, and the other answers that the Review policy asks for, and
+        NOT to edit, commit, push or post anything.
     - Fix the blocking findings and review again until clean (Review policy). Minor findings may
       be set aside, with the reason.
     - Post ONE PR comment recording all reviews: summarize findings and what was done for each
